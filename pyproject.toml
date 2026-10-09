@@ -21,13 +21,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "pytest-asyncio", "ruff"]
+gui = ["PySide6>=6.6"]
 
 [project.urls]
 Homepage = "https://github.com/sicuskyle/delay-check"
 
 [project.scripts]
 delay-check = "delay_check.cli:main"
+
+[project.gui-scripts]
+delay-check-gui = "delay_check.gui.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

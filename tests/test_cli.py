@@ -1,6 +1,6 @@
 import pytest
 
-from delay_check import cli
+from delay_check import api, cli
 from delay_check.cli import initargs
 
 
@@ -52,15 +52,15 @@ def _patch_pipeline(
     monkeypatch.setattr(cli, "audio_samples", fake_audio_samples)
     monkeypatch.setattr(cli, "segment_delays", fake_segment_delays)
     monkeypatch.setattr(
-        cli, "aggregate_delay",
+        api, "aggregate_delay",
         lambda segment_results: (median_delay_ms, correlated_delays or []),
     )
-    monkeypatch.setattr(cli, "analyze_timebase_drift", lambda segment_results: drift)
+    monkeypatch.setattr(api, "analyze_timebase_drift", lambda segment_results: drift)
     monkeypatch.setattr(
-        cli, "detect_progressive_delay", lambda segment_results: progressive
+        api, "detect_progressive_delay", lambda segment_results: progressive
     )
     monkeypatch.setattr(
-        cli, "calculate_confidence", lambda delays, anchor=None: confidence
+        api, "calculate_confidence", lambda delays, anchor=None: confidence
     )
 
 
@@ -233,3 +233,38 @@ class TestInitargs:
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub)])
         assert initargs() == (str(ref), str(dub))
+
+
+class TestClearCacheFlag:
+    def test_clears_the_cache_and_exits_without_needing_files(self, monkeypatch, capsys):
+        monkeypatch.setattr("sys.argv", ["delay-check", "--clear-cache"])
+        monkeypatch.setattr(cli, "clear_cache", lambda: (3, 2 * 1024 ** 2))
+
+        with pytest.raises(SystemExit) as exit_info:
+            initargs()
+
+        assert exit_info.value.code == 0
+        assert "3 file(s), 2.0 MB freed" in capsys.readouterr().out
+
+
+class TestKeepCacheOff:
+    @pytest.mark.asyncio
+    async def test_samples_are_discarded_after_the_analysis(self, monkeypatch):
+        _patch_pipeline(monkeypatch, median_delay_ms=5000, correlated_delays=[5000])
+        discarded = []
+        monkeypatch.setattr(cli, "discard_samples", lambda *paths: discarded.extend(paths))
+        monkeypatch.setattr(type(cli.config), "keep_cache", property(lambda self: False))
+
+        await cli.delay_check()
+
+        assert discarded == ["ref_sample.wav", "dub_sample.wav"]
+
+    @pytest.mark.asyncio
+    async def test_samples_are_kept_by_default(self, monkeypatch):
+        _patch_pipeline(monkeypatch, median_delay_ms=5000, correlated_delays=[5000])
+        discarded = []
+        monkeypatch.setattr(cli, "discard_samples", lambda *paths: discarded.extend(paths))
+
+        await cli.delay_check()
+
+        assert discarded == []

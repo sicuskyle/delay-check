@@ -86,6 +86,33 @@ delay-check original.mkv dubbed.mkv
 # The program will ask to select the audio track if there are multiple
 ```
 
+### Graphical interface
+
+The GUI is optional and runs the same analysis as the CLI. It needs the `gui` extra (PySide6):
+
+```bash
+pip install -e ".[gui]"
+
+delay-check-gui
+# or
+python -m delay_check.gui
+```
+
+Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below.
+
+The **Settings** section at the bottom has the cache options: whether to keep the extracted audio between runs, and a button to clear it.
+
+### Audio cache
+
+Before analyzing, each file's audio track is extracted to a WAV sample in the system temp directory (`delay_check` folder). By default those samples are kept, so analyzing the same file again skips the extraction.
+
+```bash
+# Delete every cached sample
+delay-check --clear-cache
+```
+
+Set `application.keep_cache` to `false` to delete the samples as soon as each analysis ends instead.
+
 ### Supported formats
 
 **Video containers:** `.mkv`, `.mp4`, `.mka`, `.m4a`
@@ -98,6 +125,7 @@ The `config.json` file inside the package allows you to customize all program pa
 
 ### Main parameters
 
+- **`application.keep_cache`**: Keep extracted audio samples in the temp directory between runs (`true` by default)
 - **`application.segment_analysis_time_sec`**: Duration of each analysis window in seconds (60 by default)
 - **`application.confidence_threshold`**: Minimum correlation score for a window to count as individually correlated (20 by default)
 - **`application.drift_tolerance_ms`**: Delay-drift thresholds used by the confidence calculation

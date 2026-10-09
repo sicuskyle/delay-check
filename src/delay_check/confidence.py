@@ -61,17 +61,19 @@ def aggregate_delay(segment_results: list[dict]) -> tuple:
     return None, []
 
 
-def calculate_confidence(delays: list[int], anchor: int | None = None) -> tuple[float, list[dict]]:
+def print_confidence_strategy(anchored: bool = True) -> None:
     print_Title("Phase 2: Confidence level (constant delay)", 55)
     print("Strategy: Cross-Correlation Consistency Check")
-    if anchor is None:
-        print("* Anchor Point: Establishes base delay from first Segment")
-    else:
+    if anchored:
         print("* Anchor Point: Median delay across correlated windows")
+    else:
+        print("* Anchor Point: Establishes base delay from first Segment")
     print(f"* Multi-Point Analysis: Samples {config.segments_to_analyze} windows across the file.")
     print("* Drift Calculation: Measures variance against the anchor.")
     print("* Confidence Scoring: Detects VFR or edits via sync penalties.\n")
 
+
+def calculate_confidence(delays: list[int], anchor: int | None = None) -> tuple[float, list[dict]]:
     if not delays:
         return 0.0, []
 

@@ -115,10 +115,27 @@ def safe_get(track, data: str, default="", index=0):
         return default
 
 
-def get_audio_tracks(file_info: FileInfo):
+def format_audio_track(t: dict) -> str:
+    fields = [
+        ("title", True),
+        ("language", True),
+        ("acodec", False),
+        ("channels", False),
+        ("bitrate", True),
+        ("samplerate", False),
+        ("duration", True),
+    ]
+
+    return " ".join(
+        f"[{t[field]}]"
+        for field, optional in fields
+        if not optional or t.get(field)
+    )
+
+
+def list_audio_tracks(file_info: FileInfo) -> list[dict]:
     try:
         audio_tracks = []
-        audio_idx = []
         media_info = MediaInfo.parse(file_info.path)
 
         if isinstance(media_info, str):
@@ -128,7 +145,6 @@ def get_audio_tracks(file_info: FileInfo):
         for track in data['tracks']:
             track_type = track.get("track_type", {})
             if track_type == "Audio":
-                track_id = safe_get(track, "track_id", index=0)
                 language = safe_get(track, 'other_language', "", index=0)
                 title = safe_get(track, 'title')
                 acodec = safe_get(track, 'format')
@@ -148,27 +164,35 @@ def get_audio_tracks(file_info: FileInfo):
                 }
 
                 audio_tracks.append(audio_track)
-                audio_idx.append(track_id)
 
         if not audio_tracks:
             raise AudioProcessingError(f"No audio tracks found in: {file_info.name}")
 
-        def format_audio_track(t):
-            fields = [
-                ("title", True),
-                ("language", True),
-                ("acodec", False),
-                ("channels", False),
-                ("bitrate", True),
-                ("samplerate", False),
-                ("duration", True),
-            ]
+        return audio_tracks
 
-            return " ".join(
-                f"[{t[field]}]"
-                for field, optional in fields
-                if not optional or t.get(field)
-            )
+    except AudioProcessingError:
+        raise
+    except Exception as e:
+        logging.error(f"Unexpected error getting audio tracks: {e}")
+        raise AudioProcessingError(f"Failed to get audio tracks: {e}")
+
+
+def get_audio_tracks(file_info: FileInfo, track_number: int | None = None):
+    """Returns (track, ffmpeg_index, human_index) for the track to analyze.
+    With several tracks and no track_number (1-based) it asks on stdin;
+    non-interactive callers must pass track_number.
+    """
+    try:
+        audio_tracks = list_audio_tracks(file_info)
+
+        if track_number is not None:
+            if not 1 <= track_number <= len(audio_tracks):
+                raise AudioProcessingError(
+                    f"Audio track #{track_number} does not exist in: {file_info.name}"
+                )
+            sel_track = audio_tracks[track_number - 1]
+            print(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
+            return sel_track, track_number - 1, track_number
 
         if len(audio_tracks) == 1:
             print(f"\n{file_info.type} Audio:\n       {format_audio_track(audio_tracks[0])}")
@@ -202,7 +226,7 @@ def get_audio_tracks(file_info: FileInfo):
         raise AudioProcessingError(f"Failed to get audio tracks: {e}")
 
 
-def check_file(file_path: Path, filetype: str) -> FileInfo:
+def check_file(file_path: Path, filetype: str, track_number: int | None = None) -> FileInfo:
     global temp_dir
 
     try:
@@ -225,7 +249,7 @@ def check_file(file_path: Path, filetype: str) -> FileInfo:
                 f"Supported: {supported}"
             )
 
-        audio_track, ffmpeg_idx, human_idx = get_audio_tracks(file_info)
+        audio_track, ffmpeg_idx, human_idx = get_audio_tracks(file_info, track_number)
 
         file_info.audio_track = audio_track
         file_info.selected_track = ffmpeg_idx
@@ -290,6 +314,51 @@ def get_samples(file_info: FileInfo) -> Path:
     except Exception as e:
         logging.error(f"Unexpected error generating sample: {e}")
         raise AudioProcessingError(f"Failed to generate sample: {e}")
+
+
+def discard_samples(*sample_paths: Path) -> None:
+    """Deletes the given cached samples. Used after an analysis when
+    keep_cache is off; a sample that cannot be removed is only logged.
+    """
+    for sample_path in sample_paths:
+        try:
+            os.remove(sample_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.warning(f"Could not remove cached sample {sample_path}: {e}")
+
+
+def clear_cache() -> tuple[int, int]:
+    """Deletes every cached sample in the temp directory, whatever file or
+    settings produced it. Returns (files removed, bytes freed). Files that
+    cannot be removed (e.g. still open by a running analysis) are skipped.
+    """
+    cache_dir = temp_dir if temp_dir is not None else mk_temp(get_config().temp_dir_name)
+
+    removed = 0
+    freed = 0
+    for sample_path in cache_dir.glob("*.wav"):
+        try:
+            size = sample_path.stat().st_size
+            sample_path.unlink()
+        except OSError as e:
+            logging.warning(f"Could not remove cached sample {sample_path}: {e}")
+            continue
+        removed += 1
+        freed += size
+
+    logging.info(f"Cache cleared: {removed} file(s), {freed} bytes")
+    return removed, freed
+
+
+def format_size(num_bytes: int) -> str:
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
 
 
 def load_audio_sf(

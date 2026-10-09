@@ -1,0 +1,130 @@
+from dataclasses import dataclass, field
+
+from delay_check.api import AnalysisResult
+from delay_check.utils import ms_to_seconds
+
+
+DETECTED = "Detected"
+NOT_DETECTED = "Not detected"
+NOT_CONSTANT = "Not constant"
+
+
+@dataclass
+class Check:
+    """One line of the result checklist: a diagnosis, its tag, and the
+    key figure for it when there is one.
+    """
+    name: str
+    tag: str
+    value: str = ""
+
+
+@dataclass
+class Summary:
+    """The verdict of an analysis as plain text, kept free of Qt so the
+    wording can be tested without a display. Mirrors the cases the CLI
+    prints in cli.delay_check.
+    """
+    ok: bool
+    headline: str
+    checks: list[Check]
+    details: list[str] = field(default_factory=list)
+
+
+def _drift_lines(drift: dict) -> list[str]:
+    return [
+        f"Timebase drift: dubbed is {drift['percent']:.3f}% ({drift['ppm']} ppm) "
+        f"{drift['direction']} than reference.",
+        f"Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second.",
+        "Apply a tempo correction, not a fixed offset. Suggested: "
+        f'ffmpeg -i dubbed -af "atempo={drift["atempo"]:.5f}" output',
+    ]
+
+
+def _progressive_lines(progressive: dict) -> list[str]:
+    # Deliberately no per-jump listing: the GUI only reports that the
+    # pattern exists; the CLI has the window-by-window breakdown.
+    return [
+        "Progressive delay: the delay shifts at specific points of the file "
+        "(inserted or removed pauses, added or cut scenes). Fix each point "
+        "individually; a fixed offset or a tempo change will not correct this.",
+    ]
+
+
+def _drift_check(drift: dict | None) -> Check:
+    if drift is None:
+        return Check("Timebase drift", NOT_DETECTED)
+    return Check(
+        "Timebase drift", DETECTED,
+        f"{drift['percent']:.3f}% {drift['direction'].lower()} than reference",
+    )
+
+
+def _progressive_check(progressive: dict | None) -> Check:
+    if progressive is None:
+        return Check("Progressive delay", NOT_DETECTED)
+    steps = progressive["steps"]
+    return Check(
+        "Progressive delay", DETECTED,
+        f"{len(steps)} jump(s), from {steps[0]['before_delay_ms']:.0f} "
+        f"to {steps[-1]['after_delay_ms']:.0f} ms",
+    )
+
+
+def describe(result: AnalysisResult) -> Summary:
+    delay = result.median_delay_ms
+
+    # A delay trusted as constant is the whole answer, as in the CLI: drift
+    # and progressive findings are only reported when it is not.
+    if result.is_constant:
+        return Summary(
+            True, "Constant delay found",
+            [
+                Check("Constant delay", DETECTED, f"{delay} ms ({ms_to_seconds(delay)} s)"),
+                _drift_check(None),
+                _progressive_check(None),
+            ],
+            [
+                f"Correlated windows: {len(result.correlated_delays)}/{len(result.segments)}",
+                f"Confidence: {result.confidence_percent}%",
+            ],
+        )
+
+    # Drift takes precedence, matching the CLI.
+    drift = result.drift
+    progressive = result.progressive if drift is None else None
+
+    if delay is None:
+        constant = Check("Constant delay", NOT_DETECTED)
+        details = []
+    else:
+        constant = Check(
+            "Constant delay", NOT_CONSTANT,
+            f"about {delay} ms, confidence {result.confidence_percent}%",
+        )
+        details = []
+
+    if drift is not None:
+        headline = "The delay changes steadily over time"
+        details += _drift_lines(drift)
+    elif progressive is not None:
+        headline = "The delay jumps at specific points"
+        details += _progressive_lines(progressive)
+    elif delay is None:
+        headline = "No reliable delay found"
+        details.append(
+            "The audio files may not be related content, or they are different "
+            "cuts/versions with added, removed or reordered scenes."
+        )
+    else:
+        headline = "The delay is not constant"
+        details.append(
+            "Review the audio files visually. Global timebase drift is ruled out; "
+            "likely content edits or a frame-rate mismatch in part of the file."
+        )
+
+    return Summary(
+        False, headline,
+        [constant, _drift_check(drift), _progressive_check(progressive)],
+        details,
+    )

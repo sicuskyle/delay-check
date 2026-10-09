@@ -1,4 +1,51 @@
-from delay_check.utils import ms_to_timestamp, ms_to_seconds, sec_to_ms
+import pytest
+
+from delay_check import utils
+from delay_check.utils import (
+    ms_to_timestamp, ms_to_seconds, sec_to_ms, get_audio_tracks, AudioProcessingError
+)
+
+
+class _FakeFileInfo:
+    name = "fake.mkv"
+    type = "Reference"
+
+
+_TRACKS = [
+    {"title": "", "language": "English", "acodec": "AC-3", "channels": "6 channels",
+     "bitrate": "", "samplerate": "48.0 kHz", "duration": ""},
+    {"title": "", "language": "Spanish", "acodec": "AAC", "channels": "2 channels",
+     "bitrate": "", "samplerate": "48.0 kHz", "duration": ""},
+]
+
+
+class TestGetAudioTracksWithTrackNumber:
+    """track_number is how non-interactive callers (the GUI) pick a track,
+    so it must never fall through to the stdin prompt.
+    """
+
+    def _patch(self, monkeypatch):
+        monkeypatch.setattr(utils, "list_audio_tracks", lambda file_info: _TRACKS)
+
+        def no_prompt(*args):
+            raise AssertionError("stdin prompt must not be used")
+
+        monkeypatch.setattr("builtins.input", no_prompt)
+
+    def test_selects_the_requested_track_without_prompting(self, monkeypatch):
+        self._patch(monkeypatch)
+
+        track, ffmpeg_idx, human_idx = get_audio_tracks(_FakeFileInfo(), track_number=2)
+
+        assert track["language"] == "Spanish"
+        assert (ffmpeg_idx, human_idx) == (1, 2)
+
+    @pytest.mark.parametrize("track_number", [0, 3])
+    def test_out_of_range_track_number_is_rejected(self, monkeypatch, track_number):
+        self._patch(monkeypatch)
+
+        with pytest.raises(AudioProcessingError, match="does not exist"):
+            get_audio_tracks(_FakeFileInfo(), track_number=track_number)
 
 
 class TestTimeConversions:
@@ -34,3 +81,43 @@ class TestTimeConversions:
     def test_round_trip(self):
         for val in [0, 1, 100, 1500, 3600000]:
             assert sec_to_ms(ms_to_seconds(val)) == val
+
+
+class TestClearCache:
+    def test_removes_samples_and_reports_count_and_size(self, monkeypatch, tmp_path):
+        (tmp_path / "a_sample.wav").write_bytes(b"12345")
+        (tmp_path / "b_sample.part.wav").write_bytes(b"123")
+        monkeypatch.setattr(utils, "temp_dir", tmp_path)
+
+        assert utils.clear_cache() == (2, 8)
+        assert list(tmp_path.iterdir()) == []
+
+    def test_leaves_other_files_alone(self, monkeypatch, tmp_path):
+        other = tmp_path / "notes.txt"
+        other.write_text("keep me")
+        monkeypatch.setattr(utils, "temp_dir", tmp_path)
+
+        assert utils.clear_cache() == (0, 0)
+        assert other.exists()
+
+
+class TestDiscardSamples:
+    def test_removes_the_given_samples_and_ignores_missing_ones(self, tmp_path):
+        sample = tmp_path / "a_sample.wav"
+        sample.write_bytes(b"x")
+
+        utils.discard_samples(sample, tmp_path / "never_created.wav")
+
+        assert not sample.exists()
+
+
+class TestFormatSize:
+    @pytest.mark.parametrize("num_bytes, expected", [
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1536, "1.5 KB"),
+        (5 * 1024 ** 2, "5.0 MB"),
+        (3 * 1024 ** 3, "3.0 GB"),
+    ])
+    def test_picks_the_unit(self, num_bytes, expected):
+        assert utils.format_size(num_bytes) == expected

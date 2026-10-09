@@ -1,0 +1,104 @@
+from delay_check.api import AnalysisResult
+from delay_check.gui.summary import describe, DETECTED, NOT_DETECTED, NOT_CONSTANT
+
+
+_SEGMENTS = [{"Delay": 5000, "Score": 90.0, "StartSec": 0.0, "EndSec": 60.0}]
+
+_DRIFT = {
+    "slope_ms_per_s": -42.7,
+    "r_squared": 0.99,
+    "percent": 4.27,
+    "ppm": 42700,
+    "direction": "SLOWER",
+    "atempo": 1.04465,
+}
+
+_PROGRESSIVE = {
+    "total_jump_ms": 2000.0,
+    "steps": [{
+        "before_time_sec": 60.0, "after_time_sec": 120.0,
+        "before_delay_ms": 1000.0, "after_delay_ms": 3000.0,
+        "jump_ms": 2000.0,
+    }],
+}
+
+
+def _tags(summary) -> list[str]:
+    """Tags in checklist order: constant delay, timebase drift, progressive."""
+    return [check.tag for check in summary.checks]
+
+
+def _text(summary) -> str:
+    return "\n".join(summary.details)
+
+
+class TestDescribe:
+    """Same outcome table as TestDelayCheckOutcomes in test_cli, for the
+    GUI's checklist. summary.py imports no Qt, so neither does this test.
+    """
+
+    def test_constant_delay_is_the_only_ok_outcome(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
+            confidence_percent=100.0,
+        ))
+
+        assert summary.ok
+        assert _tags(summary) == [DETECTED, NOT_DETECTED, NOT_DETECTED]
+        assert "5000 ms" in summary.checks[0].value
+
+    def test_constant_delay_does_not_report_other_findings(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
+            confidence_percent=100.0, progressive=_PROGRESSIVE,
+        ))
+
+        assert _tags(summary) == [DETECTED, NOT_DETECTED, NOT_DETECTED]
+
+    def test_no_median_with_drift(self):
+        summary = describe(AnalysisResult(segments=_SEGMENTS, drift=_DRIFT))
+
+        assert not summary.ok
+        assert _tags(summary) == [NOT_DETECTED, DETECTED, NOT_DETECTED]
+        assert "4.270% slower" in summary.checks[1].value
+        assert "atempo=1.04465" in _text(summary)
+
+    def test_no_median_with_progressive(self):
+        summary = describe(AnalysisResult(segments=_SEGMENTS, progressive=_PROGRESSIVE))
+
+        assert not summary.ok
+        assert _tags(summary) == [NOT_DETECTED, NOT_DETECTED, DETECTED]
+        assert summary.checks[2].value == "1 jump(s), from 1000 to 3000 ms"
+        # Only that it was detected -- no per-window breakdown in the GUI.
+        assert "00:01:00.000" not in _text(summary)
+        assert len(summary.details) == 1
+
+    def test_nothing_detected_points_at_unrelated_or_recut_content(self):
+        summary = describe(AnalysisResult(segments=_SEGMENTS))
+
+        assert not summary.ok
+        assert _tags(summary) == [NOT_DETECTED, NOT_DETECTED, NOT_DETECTED]
+        assert summary.headline == "No reliable delay found"
+        assert "cuts/versions" in _text(summary)
+
+    def test_low_confidence_recommends_review_without_listing_windows(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
+            confidence_percent=40.0,
+            out_of_sync=[{"segment_index": 3, "delay_found": 9000, "drift_amount": 4000}],
+        ))
+
+        assert not summary.ok
+        assert _tags(summary) == [NOT_CONSTANT, NOT_DETECTED, NOT_DETECTED]
+        assert "5000 ms" in summary.checks[0].value
+        assert "9000" not in _text(summary)
+        assert "Review the audio files visually" in _text(summary)
+
+    def test_low_confidence_with_drift_does_not_recommend_visual_review(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
+            confidence_percent=40.0, drift=_DRIFT,
+        ))
+
+        assert _tags(summary) == [NOT_CONSTANT, DETECTED, NOT_DETECTED]
+        assert "Review the audio files visually" not in _text(summary)

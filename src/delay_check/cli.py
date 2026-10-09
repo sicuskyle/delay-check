@@ -9,15 +9,13 @@ from delay_check.config import get_config, ConfigError
 from delay_check.commons import print_Title, print_subt, load_spinner
 from delay_check.utils import (
     initialize, extension_lists, ms_to_seconds,
-    check_file, get_samples,
+    check_file, get_samples, discard_samples, clear_cache, format_size,
     FileValidationError, AudioProcessingError
 )
 from delay_check.windowing import segment_delays
-from delay_check.confidence import aggregate_delay, calculate_confidence
-from delay_check.drift import (
-    analyze_timebase_drift, print_timebase_drift,
-    detect_progressive_delay, print_progressive_delay,
-)
+from delay_check.api import evaluate
+from delay_check.confidence import print_confidence_strategy
+from delay_check.drift import print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
 
 
@@ -74,11 +72,17 @@ async def delay_check():
 
         ref_sample_path, dub_sample_path = await audio_samples(ref_file_info, dub_file_info)
 
-        segment_results = await segment_delays(ref_sample_path, dub_sample_path)
+        try:
+            segment_results = await segment_delays(ref_sample_path, dub_sample_path)
+        finally:
+            if not config.keep_cache:
+                discard_samples(ref_sample_path, dub_sample_path)
 
-        median_delay_ms, correlated_delays = aggregate_delay(segment_results)
-        drift = analyze_timebase_drift(segment_results)
-        progressive = detect_progressive_delay(segment_results)
+        result = evaluate(segment_results)
+        median_delay_ms = result.median_delay_ms
+        correlated_delays = result.correlated_delays
+        drift = result.drift
+        progressive = result.progressive
 
         if median_delay_ms is None:
             if drift is not None:
@@ -124,11 +128,11 @@ async def delay_check():
             f"| ({ms_to_seconds(median_delay_ms)} Seconds)"
         )
 
-        all_delays = [segment["Delay"] for segment in segment_results]
-        total_percent, out_diff = calculate_confidence(all_delays, anchor=median_delay_ms)
+        print_confidence_strategy()
+        total_percent, out_diff = result.confidence_percent, result.out_of_sync
 
         print_subt("### Confidence level ###", 55, center=True)
-        if total_percent >= 95:
+        if result.is_constant:
             print(f" ### Delay: ({median_delay_ms} ms) (constant)")
             print(f" ### Confidence percentage: ({(total_percent)})")
             print("-" * 55)
@@ -205,6 +209,7 @@ def initargs() -> tuple[Path, Path]:
         prog="delay-check",
         usage=(
             "delay-check [reference] [dubbed]\n"
+            "       delay-check --clear-cache   delete cached audio samples\n"
             "       delay-check -h              show full help"
         ),
         add_help=False,
@@ -240,6 +245,12 @@ def initargs() -> tuple[Path, Path]:
     )
 
     parser.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="delete the cached audio samples and exit"
+    )
+
+    parser.add_argument(
         "reference", nargs="?", help="Reference audio or video file"
     )
 
@@ -248,6 +259,11 @@ def initargs() -> tuple[Path, Path]:
     )
 
     args = parser.parse_args()
+
+    if args.clear_cache:
+        removed, freed = clear_cache()
+        print(f"Cache cleared: {removed} file(s), {format_size(freed)} freed.")
+        sys.exit(0)
 
     REFERENCE = args.reference
     DUBBED = args.dubbed

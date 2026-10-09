@@ -2,6 +2,7 @@
   "application": {
     "name": "Delay Check",
     "temp_dir_name": "delay_check",
+    "keep_cache": true,
     "segment_analysis_time_sec": 60,
     "confidence_threshold": 20,
     "drift_tolerance_ms": {

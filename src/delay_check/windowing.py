@@ -82,7 +82,9 @@ async def _correlate_window(
     return await find_offset_fgp(ref_audio, dub_audio, verbose=False)
 
 
-async def segment_delays(ref_sample: Path, dub_sample: Path, max_sec=None) -> list[dict]:
+async def segment_delays(
+    ref_sample: Path, dub_sample: Path, max_sec=None, on_window=None
+) -> list[dict]:
     if max_sec is None:
         max_sec = config.segment_analysis_time_sec
 
@@ -149,6 +151,9 @@ async def segment_delays(ref_sample: Path, dub_sample: Path, max_sec=None) -> li
                 "Delay": delay_ms,
                 "Score": corr_score,
             })
+
+            if on_window is not None:
+                on_window(segment, n_segments, segment_results[-1])
     except AudioProcessingError as e:
         logging.error(f"Error during window analysis: {e}")
         print(f"\n[ERROR] Failed to analyze windows: {e}")

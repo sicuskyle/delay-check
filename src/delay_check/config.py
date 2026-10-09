@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ class Config:
         "application": {
             "name": "Delay Check",
             "temp_dir_name": "delay_check",
+            "keep_cache": True,
             "segment_analysis_time_sec": 60,
             "confidence_threshold": 20,
             "drift_tolerance_ms": {
@@ -137,6 +139,39 @@ class Config:
     @property
     def temp_dir_name(self) -> str:
         return self.get("application", "temp_dir_name", default="delay_check")
+
+    @property
+    def keep_cache(self) -> bool:
+        """Whether extracted audio samples stay in the temp directory after
+        an analysis, so a later run on the same file skips the extraction.
+        """
+        return bool(self.get("application", "keep_cache", default=True))
+
+    def set_keep_cache(self, keep: bool) -> None:
+        """Changes keep_cache and writes it to the config file. Only that
+        key is touched on disk: the file is re-read rather than dumped from
+        memory, which also holds derived values. Raises ConfigError if the
+        file cannot be written; the in-memory value is left unchanged then.
+        """
+        try:
+            with open(self._config_path, 'r', encoding='utf-8') as f:
+                on_disk = json.load(f)
+        except (IOError, json.JSONDecodeError):
+            on_disk = copy.deepcopy(self.DEFAULT_CONFIG)
+
+        on_disk.setdefault("application", {})["keep_cache"] = bool(keep)
+
+        try:
+            with open(self._config_path, 'w', encoding='utf-8') as f:
+                json.dump(on_disk, f, indent=2)
+                f.write("\n")
+        except IOError as e:
+            logging.error(f"Error writing config file: {e}")
+            raise ConfigError(f"Could not save configuration to {self._config_path}: {e}")
+
+        self._config["application"] = {
+            **self._config["application"], "keep_cache": bool(keep)
+        }
 
     @property
     def segment_analysis_time_sec(self) -> int:

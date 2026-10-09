@@ -160,3 +160,38 @@ class TestConfig:
         from delay_check.config import reload_config
         c = reload_config()
         assert c.app_name == "Delay Check"
+
+
+class TestKeepCache:
+    def test_defaults_to_true(self):
+        assert Config().keep_cache is True
+
+    def test_missing_key_defaults_to_true(self, tmp_path):
+        config_path = tmp_path / "config.json"
+        raw = json.loads(Config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        del raw["application"]["keep_cache"]
+        config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        assert Config(config_path).keep_cache is True
+
+    def test_set_keep_cache_persists_only_that_key(self, tmp_path):
+        config_path = tmp_path / "config.json"
+        raw = json.loads(Config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        config_path.write_text(json.dumps(raw), encoding="utf-8")
+        config = Config(config_path)
+
+        config.set_keep_cache(False)
+
+        assert config.keep_cache is False
+        assert Config(config_path).keep_cache is False
+        raw["application"]["keep_cache"] = False
+        assert json.loads(config_path.read_text(encoding="utf-8")) == raw
+
+    def test_failed_save_leaves_the_setting_and_the_defaults_unchanged(self):
+        config = Config(Path("/nonexistent/path/config.json"))
+
+        with pytest.raises(ConfigError):
+            config.set_keep_cache(False)
+
+        assert config.keep_cache is True
+        assert Config.DEFAULT_CONFIG["application"]["keep_cache"] is True

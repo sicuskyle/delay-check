@@ -138,6 +138,22 @@ class TestSegmentDelaysTracking:
         assert results[0]["Delay"] == 99999
 
     @pytest.mark.asyncio
+    async def test_on_window_is_called_once_per_window_with_its_result(self, monkeypatch):
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
+        scripted = _ScriptedCorrelate([(-150, 90.0), (-140, 85.0), (-150, 80.0)])
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+        progress = []
+
+        results = await segment_delays(
+            Path("ref.wav"), Path("dub.wav"), max_sec=10,
+            on_window=lambda index, total, segment: progress.append((index, total, segment)),
+        )
+
+        assert [(index, total) for index, total, _ in progress] == [(1, 3), (2, 3), (3, 3)]
+        assert [segment for _, _, segment in progress] == results
+
+    @pytest.mark.asyncio
     async def test_naive_result_within_tolerance_is_not_retried(self, monkeypatch):
         monkeypatch.setattr(windowing, "config", _FakeConfig())
         monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
