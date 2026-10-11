@@ -5,7 +5,8 @@ import soundfile as sf
 from delay_check.api import AnalysisResult
 from delay_check.config import get_config
 from delay_check.gui.windows import (
-    WINDOW_COLUMNS, dub_shift_sec, load_comparison, window_rows
+    WHOLE_COLUMNS, WINDOW_COLUMNS, dub_shift_sec, load_comparison, load_envelope,
+    whole_audio_row, window_rows,
 )
 from delay_check.utils import AudioProcessingError
 
@@ -45,6 +46,37 @@ class TestWindowRows:
         ])
 
         assert [row[6] for row in window_rows(result)] == ["Yes", "", ""]
+
+
+class TestWholeAudioRow:
+    def test_spans_from_zero_to_the_end_of_the_last_window(self):
+        result = AnalysisResult(segments=[_segment(start_sec=10.0), _segment(start_sec=70.0)])
+
+        row = whole_audio_row(result)
+
+        assert len(row) == len(WHOLE_COLUMNS)
+        assert row[:2] == ["00:00:00.000", "00:01:12.000"]
+
+    def test_constant_delay_is_shown_with_its_confidence(self):
+        result = AnalysisResult(
+            segments=[_segment(), _segment()], median_delay_ms=1666,
+            correlated_delays=[1666, 1666], confidence_percent=100.0,
+        )
+
+        assert whole_audio_row(result)[2:] == ["1666 ms", "100.0%", "2/2"]
+
+    def test_untrusted_delay_is_not_shown_as_the_delay(self):
+        result = AnalysisResult(
+            segments=[_segment(), _segment()], median_delay_ms=1666,
+            correlated_delays=[1666], confidence_percent=40.0,
+        )
+
+        assert whole_audio_row(result)[2:] == ["Not constant", "40.0%", "1/2"]
+
+    def test_nothing_found(self):
+        result = AnalysisResult(segments=[_segment()])
+
+        assert whole_audio_row(result)[2:] == ["Not constant", "-", "0/1"]
 
 
 class TestDubShift:
@@ -110,3 +142,34 @@ class TestLoadComparison:
 
         with pytest.raises(AudioProcessingError):
             load_comparison(samples, _segment(), aligned=False)
+
+
+class TestLoadEnvelope:
+    def test_keeps_each_peak_at_its_time(self, samples):
+        # The reference fixture is 20 s of silence with a click at 11.0 s.
+        times, peaks = load_envelope(samples.ref_sample, bins=200)
+
+        assert len(times) == len(peaks) == 400
+        assert times[0] == 0.0
+        assert times[-1] < 20.0
+        assert peaks.max() == pytest.approx(1.0, abs=1e-3)
+        assert float(times[int(np.argmax(peaks))]) == pytest.approx(11.0, abs=0.1)
+        assert peaks.min() == 0.0
+
+    def test_length_that_does_not_divide_into_bins(self, tmp_path):
+        rate = get_config().sample_rate
+        path = tmp_path / "odd.wav"
+        audio = np.full(rate + 7, 0.5, dtype="float32")
+        sf.write(path, audio, rate, subtype="PCM_16")
+
+        times, peaks = load_envelope(path, bins=10)
+
+        assert times[-1] < (rate + 7) / rate
+        assert peaks == pytest.approx(0.5, abs=1e-3)
+
+    def test_stops_when_asked(self, samples):
+        assert load_envelope(samples.ref_sample, should_stop=lambda: True) is None
+
+    def test_missing_sample_raises(self, tmp_path):
+        with pytest.raises(AudioProcessingError):
+            load_envelope(tmp_path / "cleared.wav")

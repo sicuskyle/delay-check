@@ -1,10 +1,20 @@
+import logging
 from dataclasses import dataclass
 
 import numpy as np
+import soundfile as sf
 
 from delay_check.api import AnalysisResult
 from delay_check.config import get_config
-from delay_check.utils import load_audio_sf
+from delay_check.utils import (
+    AudioProcessingError, load_audio_sf, ms_to_timestamp, sec_to_ms
+)
+
+
+# Resolution of the whole-audio overview: each bin keeps the lowest and the
+# highest sample of its stretch of audio, which is all a plot a few thousand
+# pixels wide can show of a file millions of samples long.
+ENVELOPE_BINS = 6000
 
 
 @dataclass
@@ -38,6 +48,27 @@ def window_rows(result: AnalysisResult) -> list[list[str]]:
 
 
 WINDOW_COLUMNS = ["#", "Start", "End", "Delay", "Score", "Correlated", "Retried"]
+
+
+WHOLE_COLUMNS = ["Start", "End", "Delay", "Confidence", "Correlated windows"]
+
+
+def whole_audio_row(result: AnalysisResult) -> list[str]:
+    """The single row describing the whole audio. Columns match
+    WHOLE_COLUMNS. The delay is only given when it holds for the whole file.
+    """
+    end_sec = max((segment["EndSec"] for segment in result.segments), default=0.0)
+    if result.confidence_percent is None:
+        confidence = "-"
+    else:
+        confidence = f"{result.confidence_percent}%"
+    return [
+        ms_to_timestamp(0),
+        ms_to_timestamp(sec_to_ms(end_sec)),
+        "Not constant" if result.delay_ms is None else f"{result.delay_ms} ms",
+        confidence,
+        f"{len(result.correlated_delays)}/{len(result.segments)}",
+    ]
 
 
 def dub_shift_sec(segment: dict, aligned: bool) -> float:
@@ -75,3 +106,48 @@ def load_comparison(result: AnalysisResult, segment: dict, aligned: bool) -> Com
         dub_time=dub_start + shift + np.arange(len(dub_audio)) / rate,
         dub_audio=dub_audio,
     )
+
+
+def load_envelope(sample_path, should_stop=None, bins: int = ENVELOPE_BINS):
+    """Reduces a whole sample to its min/max outline: (times, peaks), two
+    points per bin, ready to plot as one line. The file is read in pieces,
+    never loaded whole. Returns None if should_stop() turns True midway;
+    raises AudioProcessingError if the sample is gone or cannot be read.
+    """
+    try:
+        with sf.SoundFile(sample_path) as f:
+            rate = f.samplerate
+            bin_frames = max(1, -(-f.frames // bins))
+            # About a minute of audio per read.
+            bins_per_read = max(1, (rate * 60) // bin_frames)
+
+            lows, highs = [], []
+            while True:
+                if should_stop is not None and should_stop():
+                    return None
+                block = f.read(bin_frames * bins_per_read, dtype="float32")
+                if len(block) == 0:
+                    break
+                if block.ndim > 1:
+                    block = block.mean(axis=1)
+                # Pad the last bin with its own final sample so it reshapes
+                # without inventing a peak.
+                missing = -len(block) % bin_frames
+                if missing:
+                    block = np.concatenate([block, np.full(missing, block[-1], "float32")])
+                block = block.reshape(-1, bin_frames)
+                lows.append(block.min(axis=1))
+                highs.append(block.max(axis=1))
+    except (sf.SoundFileError, OSError) as e:
+        logging.error(f"Error loading envelope of {sample_path}: {e}")
+        raise AudioProcessingError(f"Failed to load audio file: {e}")
+
+    if not lows:
+        return np.zeros(0), np.zeros(0, dtype="float32")
+
+    low, high = np.concatenate(lows), np.concatenate(highs)
+    bin_sec = bin_frames / rate
+    starts = np.arange(len(low)) * bin_sec
+    times = np.column_stack([starts, starts + bin_sec / 2]).ravel()
+    peaks = np.column_stack([low, high]).ravel()
+    return times, peaks
