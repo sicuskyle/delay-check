@@ -88,7 +88,7 @@ delay-check original.mkv dubbed.mkv
 
 ### Graphical interface
 
-The GUI is optional and runs the same analysis as the CLI. It needs the `gui` extra (PySide6):
+The GUI is optional and runs the same analysis as the CLI. It needs the `gui` extra (PySide6 and pyqtgraph):
 
 ```bash
 pip install -e ".[gui]"
@@ -98,7 +98,9 @@ delay-check-gui
 python -m delay_check.gui
 ```
 
-Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below.
+Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the same button cancels it; closing the window cancels it too. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below.
+
+After an analysis, **Details...** opens a separate window with the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried). Select a window to see the reference waveform above the dubbed one; **Compare as is** and **Compare with measured delay** switch between showing them as they are in the files and with the dubbed audio shifted by that window's delay. Scroll to zoom and drag to move; both waveforms move together.
 
 The **Settings** section at the bottom has the cache options: whether to keep the extracted audio between runs, and a button to clear it.
 
@@ -133,10 +135,22 @@ The `config.json` file inside the package allows you to customize all program pa
 - **`audio_processing.mfcc.n_mfcc`**: Number of MFCC coefficients for audio fingerprinting (13 by default)
 - **`confidence_scoring.base_confidence`**: Initial confidence score before comparing windows (20 by default)
 - **`confidence_scoring.segments_to_analyze`**: Number of windows sampled across the file (8 by default)
+- **`confidence_scoring.constant_confidence_percent`**: Confidence at or above which the delay is reported as constant (95 by default)
 - **`confidence_scoring.penalty_factors`**: Score multipliers for each drift-tolerance range
 - **`correlation.min_overlap_frames`**: Minimum overlapping frames required for a lag to be considered (10 by default)
 - **`correlation.min_overlap_fraction`**: Minimum overlap as a fraction of the shorter window (0.15 by default)
 - **`correlation.row_std_floor_ratio`**: Relative floor used to discard silent/degenerate MFCC rows (0.01 by default)
+
+## Regression corpus
+
+`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`, plus an optional expected delay). Run it before and after changing thresholds or the correlation:
+
+```bash
+cp tools/regression_cases.example.json tools/regression_cases.json   # then edit it
+python tools/regression.py
+```
+
+It needs the real media, so it is not part of the test suite or CI, and `tools/regression_cases.json` is not versioned.
 
 ## How it works
 

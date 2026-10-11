@@ -2,7 +2,9 @@ import logging
 from pathlib import Path
 
 from delay_check.config import get_config
-from delay_check.commons import print_Title, print_subt, load_spinner
+from delay_check.commons import (
+    print_Title, print_subt, load_spinner, echo, AnalysisCancelled
+)
 from delay_check.utils import (
     ms_to_timestamp, ms_to_seconds, sec_to_ms, get_duration, load_audio_sf,
     AudioProcessingError
@@ -12,10 +14,6 @@ from delay_check.drift import linear_fit
 
 
 config = get_config()
-
-
-def get_lowest(a: int, b: int) -> int:
-    return a if a < b else b
 
 
 def segments_times(max_duration_sec, max_sec, n_segments):
@@ -83,8 +81,11 @@ async def _correlate_window(
 
 
 async def segment_delays(
-    ref_sample: Path, dub_sample: Path, max_sec=None, on_window=None
+    ref_sample: Path, dub_sample: Path, max_sec=None, on_window=None, should_stop=None
 ) -> list[dict]:
+    """should_stop, when given, is polled before each window; returning True
+    ends the analysis with AnalysisCancelled.
+    """
     if max_sec is None:
         max_sec = config.segment_analysis_time_sec
 
@@ -93,28 +94,30 @@ async def segment_delays(
     deviation_cap_ms = max_sec * 1000 * TRACKING_DEVIATION_FRACTION
 
     print_Title("Phase 1: Analyzing windows across the file", 55)
-    print(f"Strategy:\nFingerprints + Cross-Correlation ({n_segments} windows)")
+    echo(f"Strategy:\nFingerprints + Cross-Correlation ({n_segments} windows)")
     analize_time = f"  > {ms_to_timestamp(sec_to_ms(max_sec))} ({str(max_sec)} Seconds)"
 
-    print(f"Time to be analyzed per window: \n {analize_time}\n")
+    echo(f"Time to be analyzed per window: \n {analize_time}\n")
 
     try:
-        print('Identifying the audio with the shortest duration...')
+        echo('Identifying the audio with the shortest duration...')
         ref_duration_ms = get_duration(ref_sample)
-        dub_duration_sec = get_duration(dub_sample)
-        max_duration_sec = ms_to_seconds(get_lowest(ref_duration_ms, dub_duration_sec))
+        dub_duration_ms = get_duration(dub_sample)
+        max_duration_sec = ms_to_seconds(min(ref_duration_ms, dub_duration_ms))
     except AudioProcessingError as e:
         logging.error(f"Error getting audio duration: {e}")
-        print(f"\n[ERROR] Failed to get audio duration: {e}")
+        echo(f"\n[ERROR] Failed to get audio duration: {e}")
         raise
 
-    print('Calculating all window times...')
+    echo('Calculating all window times...')
 
     segment_results = []
     anchors: list[tuple[float, float]] = []
 
     try:
         for segment, seg_st_time in segments_times(max_duration_sec, max_sec, n_segments):
+            if should_stop is not None and should_stop():
+                raise AnalysisCancelled("Analysis cancelled")
 
             seg_start_ts = ms_to_timestamp(sec_to_ms(seg_st_time))
             print_subt(f" Analyzing Window #{segment} | Start Time: {seg_start_ts}", 50)
@@ -123,10 +126,11 @@ async def segment_delays(
                 ref_sample, dub_sample, seg_st_time, seg_st_time, max_sec
             )
 
+            retried = False
             if anchors:
                 predicted_delay_ms = _predict_delay_ms(anchors, seg_st_time)
                 if abs(delay_ms - predicted_delay_ms) > deviation_cap_ms:
-                    print(
+                    echo(
                         f"    Naive delay ({delay_ms} ms) diverges from tracked "
                         f"trend ({predicted_delay_ms:.0f} ms)\n"
                         f"    -- retrying with pre-shifted read"
@@ -137,8 +141,9 @@ async def segment_delays(
                     )
                     delay_ms = int(round(predicted_delay_ms)) + residual_ms
                     corr_score = retry_score
+                    retried = True
 
-            print(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
+            echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
             if corr_score >= confidence_threshold:
                 anchors.append((seg_st_time, float(delay_ms)))
@@ -150,19 +155,20 @@ async def segment_delays(
                 "EndSec": float(seg_st_time + max_sec),
                 "Delay": delay_ms,
                 "Score": corr_score,
+                "Retried": retried,
             })
 
             if on_window is not None:
                 on_window(segment, n_segments, segment_results[-1])
     except AudioProcessingError as e:
         logging.error(f"Error during window analysis: {e}")
-        print(f"\n[ERROR] Failed to analyze windows: {e}")
+        echo(f"\n[ERROR] Failed to analyze windows: {e}")
         raise
 
     print_subt("### Window delay list ###", 58, center=True)
-    print(f"{'#':>2} |    Start   -   End        | {'Delay':>9} | {'Score':>6}\n" + "-" * 58)
+    echo(f"{'#':>2} |    Start   -   End        | {'Delay':>9} | {'Score':>6}\n" + "-" * 58)
     for idx, segment in enumerate(segment_results, start=1):
-        print(
+        echo(
             f"{idx:>2}: |{segment['Start']} - {segment['End']}| "
             f"{segment['Delay']:>7} ms | {segment['Score']:>6}%"
         )

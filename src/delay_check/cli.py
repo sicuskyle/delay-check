@@ -9,11 +9,11 @@ from delay_check.config import get_config, ConfigError
 from delay_check.commons import print_Title, print_subt, load_spinner
 from delay_check.utils import (
     initialize, extension_lists, ms_to_seconds,
-    check_file, get_samples, discard_samples, clear_cache, format_size,
+    check_file, get_sample_pair, discard_samples, clear_cache, format_size,
     FileValidationError, AudioProcessingError
 )
 from delay_check.windowing import segment_delays
-from delay_check.api import evaluate
+from delay_check.api import evaluate, Verdict
 from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
@@ -43,17 +43,35 @@ async def audio_samples(ref_file: FileInfo, dub_file: FileInfo):
 
     print("""Description:
     A monophonic sample in .wav format will be
-    generated from both audio files using ffmpeg:
+    generated from both audio files using ffmpeg
+    (both extractions run in parallel):
     acodec {} and ar {}""".format(config.audio_codec, config.sample_rate))
 
     print_subt(" # FFmpeg > Generating Samples...", 55)
     try:
-        ref_sample_path = await load_spinner(get_samples, ref_file, message="Ref audio")
-        dub_sample_path = await load_spinner(get_samples, dub_file, message="Dub audio")
-        return ref_sample_path, dub_sample_path
+        return await load_spinner(
+            get_sample_pair, ref_file, dub_file, message="Ref + Dub audio"
+        )
     except AudioProcessingError as e:
         logging.error(f"Error generating audio samples: {e}")
         raise
+
+
+def _report_drift(drift: dict) -> None:
+    print_timebase_drift(drift)
+    logging.info(
+        "Timebase drift: %.3f%% (%s ppm) dub %s, slope %.3f ms/s",
+        drift["percent"], drift["ppm"],
+        drift["direction"].lower(), drift["slope_ms_per_s"],
+    )
+
+
+def _report_progressive(progressive: dict) -> None:
+    print_progressive_delay(progressive)
+    logging.info(
+        "Progressive delay: %d step(s), total %.0f ms",
+        len(progressive["steps"]), progressive["total_jump_ms"],
+    )
 
 
 async def delay_check():
@@ -79,91 +97,69 @@ async def delay_check():
                 discard_samples(ref_sample_path, dub_sample_path)
 
         result = evaluate(segment_results)
+        verdict = result.verdict
         median_delay_ms = result.median_delay_ms
-        correlated_delays = result.correlated_delays
-        drift = result.drift
-        progressive = result.progressive
 
         if median_delay_ms is None:
-            if drift is not None:
-                print_timebase_drift(drift)
+            if verdict is Verdict.DRIFT:
+                _report_drift(result.drift)
                 print(
                     "\n No constant delay could be estimated: "
                     "\n the delay changes linearly over time."
                 )
-                logging.info(
-                    "Timebase drift: %.3f%% (%s ppm) dub %s, slope %.3f ms/s",
-                    drift["percent"], drift["ppm"],
-                    drift["direction"].lower(), drift["slope_ms_per_s"],
-                )
-                return None
-
-            if progressive is not None:
-                print_progressive_delay(progressive)
+            elif verdict is Verdict.PROGRESSIVE:
+                _report_progressive(result.progressive)
                 print(
                     "\n No constant delay could be estimated: "
                     "\n the delay jumps at specific points rather than "
                     "staying constant or drifting smoothly."
                 )
-                logging.info(
-                    "Progressive delay: %d step(s), total %.0f ms",
-                    len(progressive["steps"]), progressive["total_jump_ms"],
+            else:
+                print_subt("Warning: No confidence found in the correlation", 55, center=True)
+                print(
+                    "\n Case: No reliable constant delay found between these audio files.\n"
+                    " Possible causes:\n"
+                    "  1. The audio files are not related content\n"
+                    "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
+                    "    Unrated, etc.) with added/removed/reordered scenes or different music"
                 )
-                return None
-
-            print_subt("Warning: No confidence found in the correlation", 55, center=True)
-            print(
-                "\n Case: No reliable constant delay found between these audio files.\n"
-                " Possible causes:\n"
-                "  1. The audio files are not related content\n"
-                "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
-                "    Unrated, etc.) with added/removed/reordered scenes or different music"
-            )
             return None
 
         print_subt("### Delay Results ###", 55, center=True)
-        print(f" ### Correlated windows: {len(correlated_delays)}/{len(segment_results)}")
+        print(
+            f" ### Correlated windows: {len(result.correlated_delays)}/{len(segment_results)}"
+        )
         print(
             f" ### Estimated Delay: ({median_delay_ms} ms) "
             f"| ({ms_to_seconds(median_delay_ms)} Seconds)"
         )
 
         print_confidence_strategy()
-        total_percent, out_diff = result.confidence_percent, result.out_of_sync
 
         print_subt("### Confidence level ###", 55, center=True)
-        if result.is_constant:
+        if verdict is Verdict.CONSTANT:
             print(f" ### Delay: ({median_delay_ms} ms) (constant)")
-            print(f" ### Confidence percentage: ({(total_percent)})")
+            print(f" ### Confidence percentage: ({result.confidence_percent})")
             print("-" * 55)
             logging.info(f"Delay {median_delay_ms} file: {dub_file_info.path}")
             return median_delay_ms
 
         print(f" ### Delay: {median_delay_ms} ms (not constant)")
-        print(f" ### Confidence percentage: ({(total_percent)})")
+        print(f" ### Confidence percentage: ({result.confidence_percent})")
         print("-" * 55)
-        if out_diff:
+        if result.out_of_sync:
             print(f"\nDifferences > {config.drift_tolerance['poor']} ms found:\n")
             print("Segment # | Delay     | Drift")
             print("-" * 55)
-            for segment in out_diff:
+            for segment in result.out_of_sync:
                 idx = segment.get('segment_index')
                 delay = segment.get('delay_found')
                 drift_amount = segment.get('drift_amount')
                 print(f"    #{idx:<5} | {delay:>6}ms | {drift_amount:>6} ms")
-        if drift is not None:
-            print_timebase_drift(drift)
-            logging.info(
-                "Timebase drift: %.3f%% (%s ppm) dub %s, slope %.3f ms/s",
-                drift["percent"], drift["ppm"],
-                drift["direction"].lower(), drift["slope_ms_per_s"],
-            )
-        elif progressive is not None:
-            print_progressive_delay(progressive)
-            logging.info(
-                "Progressive delay: %d step(s), total %.0f ms",
-                len(progressive["steps"]), progressive["total_jump_ms"],
-            )
+        if verdict is Verdict.DRIFT:
+            _report_drift(result.drift)
+        elif verdict is Verdict.PROGRESSIVE:
+            _report_progressive(result.progressive)
         else:
             print("\nRecommendation: Visually review the audio files")
             print(

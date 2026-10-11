@@ -1,13 +1,15 @@
 import os
 import sys
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor, FIRST_EXCEPTION, wait
 import soundfile as sf
 import numpy as np
 from pathlib import Path
 from typing import Optional
 from pymediainfo import MediaInfo
 
-from delay_check.commons import mk_temp, check_tool, run_cmd
+from delay_check.commons import mk_temp, check_tool, run_cmd, echo, AnalysisCancelled
 from delay_check.config import get_config
 from delay_check.fileinfo import FileInfo
 
@@ -40,7 +42,7 @@ def setup_logging():
         file_handler.setFormatter(logging.Formatter(log_format))
         logger.addHandler(file_handler)
     except IOError as e:
-        print(f"Warning: Could not create log file {log_file}: {e}")
+        echo(f"Warning: Could not create log file {log_file}: {e}")
 
 
 def initialize():
@@ -191,30 +193,30 @@ def get_audio_tracks(file_info: FileInfo, track_number: int | None = None):
                     f"Audio track #{track_number} does not exist in: {file_info.name}"
                 )
             sel_track = audio_tracks[track_number - 1]
-            print(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
+            echo(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
             return sel_track, track_number - 1, track_number
 
         if len(audio_tracks) == 1:
-            print(f"\n{file_info.type} Audio:\n       {format_audio_track(audio_tracks[0])}")
+            echo(f"\n{file_info.type} Audio:\n       {format_audio_track(audio_tracks[0])}")
             return audio_tracks[0], 0, 1
 
         valid_selection = None
         while not valid_selection:
-            print(f"Audio tracks found in ({file_info.type}):")
+            echo(f"Audio tracks found in ({file_info.type}):")
             for idx, audio in enumerate(audio_tracks, start=1):
-                print(f"      Audio Track [#{idx}]: {format_audio_track(audio)}")
+                echo(f"      Audio Track [#{idx}]: {format_audio_track(audio)}")
             try:
                 usr_track_sel = input("Select track number: ").strip()
                 usr_track_sel = int(usr_track_sel)
                 if 1 <= usr_track_sel <= len(audio_tracks):
                     sel_track = audio_tracks[usr_track_sel - 1]
-                    print(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
+                    echo(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
                     valid_selection = sel_track, usr_track_sel - 1, usr_track_sel
             except ValueError:
-                print("\nInvalid option or Track does not exist! Please try again.")
+                echo("\nInvalid option or Track does not exist! Please try again.")
             except EOFError:
                 if sys.stderr:
-                    print("\nProcess aborted!")
+                    echo("\nProcess aborted!")
                 sys.exit(130)
 
         return valid_selection
@@ -233,7 +235,7 @@ def check_file(file_path: Path, filetype: str, track_number: int | None = None) 
         file_info = FileInfo(file_path, filetype, temp_dir)
 
         logging.info(f"Analyzing {filetype.upper()} file: {file_info.name}")
-        print(f"\nAnalyzing ({filetype.upper()} FILE): ({file_info.name})")
+        echo(f"\nAnalyzing ({filetype.upper()} FILE): ({file_info.name})")
 
         if not file_info.exists():
             raise FileValidationError(f"File does not exist: {file_path}")
@@ -264,7 +266,7 @@ def check_file(file_path: Path, filetype: str, track_number: int | None = None) 
         raise FileValidationError(f"Failed to validate file: {e}")
 
 
-def get_samples(file_info: FileInfo) -> Path:
+def get_samples(file_info: FileInfo, should_stop=None) -> Path:
     global ffmpeg_cmd
 
     try:
@@ -297,7 +299,7 @@ def get_samples(file_info: FileInfo) -> Path:
         ]
 
         try:
-            run_cmd(cmd)
+            run_cmd(cmd, should_stop=should_stop)
 
             if not os.path.exists(tmp_file):
                 raise AudioProcessingError(f"Sample file was not created: {tmp_file}")
@@ -309,11 +311,42 @@ def get_samples(file_info: FileInfo) -> Path:
 
         return out_file
 
-    except AudioProcessingError:
+    except (AudioProcessingError, AnalysisCancelled):
         raise
     except Exception as e:
         logging.error(f"Unexpected error generating sample: {e}")
         raise AudioProcessingError(f"Failed to generate sample: {e}")
+
+
+def get_sample_pair(
+    ref_file: FileInfo, dub_file: FileInfo, should_stop=None
+) -> tuple[Path, Path]:
+    """Extracts both samples at once: each is its own ffmpeg process, so
+    the two run truly in parallel. If one fails, the other is stopped
+    instead of being left to finish, and the failure is raised.
+    """
+    if ref_file.get_sample_path() == dub_file.get_sample_path():
+        # Same file and track on both sides: one extraction, not two
+        # processes writing the same sample.
+        sample = get_samples(ref_file, should_stop)
+        return sample, sample
+
+    failed = threading.Event()
+
+    def stop_requested() -> bool:
+        return failed.is_set() or (should_stop is not None and should_stop())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(get_samples, ref_file, stop_requested),
+            pool.submit(get_samples, dub_file, stop_requested),
+        ]
+        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        first_error = next((f.exception() for f in done if f.exception()), None)
+        if first_error is not None:
+            failed.set()
+            raise first_error
+        return futures[0].result(), futures[1].result()
 
 
 def discard_samples(*sample_paths: Path) -> None:

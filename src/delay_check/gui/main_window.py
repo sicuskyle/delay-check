@@ -13,7 +13,8 @@ from delay_check.fileinfo import FileInfo
 from delay_check.gui.summary import describe, DETECTED, NOT_CONSTANT
 from delay_check.gui.worker import AnalysisWorker
 from delay_check.utils import (
-    AudioProcessingError, clear_cache, format_audio_track, format_size, list_audio_tracks,
+    AudioProcessingError, clear_cache, discard_samples, format_audio_track,
+    format_size, list_audio_tracks,
 )
 
 
@@ -177,6 +178,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{get_config().app_name} {__version__}")
         self.resize(760, 640)
         self._worker: AnalysisWorker | None = None
+        self._result = None
+        self._details_dialog = None
 
         self._ref = FilePanel("Reference", "reference")
         self._dub = FilePanel("Dubbed", "dubbed")
@@ -207,7 +210,7 @@ class MainWindow(QMainWindow):
 
         self._analyze = QPushButton("Analyze")
         self._analyze.setEnabled(False)
-        self._analyze.clicked.connect(self._start)
+        self._analyze.clicked.connect(self._on_analyze_clicked)
         self._progress = QProgressBar()
         self._progress.setTextVisible(False)
         self._status = QLabel("Select a reference and a dubbed file.")
@@ -215,6 +218,13 @@ class MainWindow(QMainWindow):
         run.addWidget(self._analyze)
         run.addWidget(self._progress, 1)
         run.addWidget(self._status)
+        # The main window only states the verdict; the per-window data lives
+        # in a separate window opened from here.
+        self._show_details = QPushButton("Details...")
+        self._show_details.setToolTip("Window list and waveform comparison")
+        self._show_details.setEnabled(False)
+        self._show_details.clicked.connect(self._open_details)
+        run.addWidget(self._show_details)
 
         self._headline = QLabel()
         font = self._headline.font()
@@ -269,7 +279,9 @@ class MainWindow(QMainWindow):
         # Clearing the cache mid-run would delete the samples being read.
         self._settings.setEnabled(not running)
         ready = self._ref.path is not None and self._dub.path is not None
-        self._analyze.setEnabled(ready and not running)
+        # The same button starts the analysis and, while it runs, cancels it.
+        self._analyze.setText("Cancel" if running else "Analyze")
+        self._analyze.setEnabled(running or ready)
 
     def _on_keep_cache_toggled(self, keep: bool):
         try:
@@ -292,7 +304,43 @@ class MainWindow(QMainWindow):
         if self._analyze.isEnabled():
             self._status.setText("Ready.")
 
+    def _on_analyze_clicked(self):
+        if self._worker is None:
+            self._start()
+        else:
+            self._cancel()
+
+    def _cancel(self):
+        # Takes effect within moments during extraction (ffmpeg is killed)
+        # and at the end of the current window during the analysis.
+        self._worker.requestInterruption()
+        self._analyze.setEnabled(False)
+        self._status.setText("Cancelling...")
+
+    def _release_result(self):
+        """Drops the current result: closes its details window and, with
+        keep_cache off, deletes the samples that were kept for it.
+        """
+        if self._details_dialog is not None:
+            self._details_dialog.close()
+            self._details_dialog = None
+        if self._result is not None and not get_config().keep_cache:
+            discard_samples(self._result.ref_sample, self._result.dub_sample)
+        self._result = None
+        self._show_details.setEnabled(False)
+
+    def _open_details(self):
+        # Imported on first use: pyqtgraph is only needed for this window.
+        from delay_check.gui.details import DetailsDialog
+
+        if self._details_dialog is None:
+            self._details_dialog = DetailsDialog(self._result, self)
+        self._details_dialog.show()
+        self._details_dialog.raise_()
+        self._details_dialog.activateWindow()
+
     def _start(self):
+        self._release_result()
         self._reset_checklist()
         self._headline.clear()
         self._details.clear()
@@ -309,6 +357,7 @@ class MainWindow(QMainWindow):
         self._worker.window_done.connect(self._on_window)
         self._worker.succeeded.connect(self._on_result)
         self._worker.failed.connect(self._on_failed)
+        self._worker.cancelled.connect(self._on_cancelled)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
 
@@ -318,6 +367,8 @@ class MainWindow(QMainWindow):
         self._status.setText(f"Analyzed window {index} of {total}")
 
     def _on_result(self, result):
+        self._result = result
+        self._show_details.setEnabled(True)
         summary = describe(result)
         self._headline.setText(summary.headline)
         for (tag, value), check in zip(self._check_rows, summary.checks):
@@ -331,6 +382,9 @@ class MainWindow(QMainWindow):
         self._details.setText(message)
         self._status.setText("Failed.")
 
+    def _on_cancelled(self):
+        self._status.setText("Cancelled.")
+
     def _on_finished(self):
         self._worker = None
         if self._progress.maximum() == 0:
@@ -340,10 +394,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._worker is not None:
-            QMessageBox.information(
-                self, "Analysis in progress",
-                "An analysis is still running. Wait for it to finish before closing.",
-            )
-            event.ignore()
-            return
+            # Closing cancels the analysis. The thread has to end before the
+            # window is destroyed, so hide first and wait out of sight.
+            self._worker.requestInterruption()
+            self.hide()
+            self._worker.wait()
+        self._release_result()
         event.accept()

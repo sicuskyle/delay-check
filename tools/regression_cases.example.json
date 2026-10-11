@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "name": "Episode with a plain constant offset",
+      "reference": "D:/media/show/s01e01.reference.mkv",
+      "dubbed": "D:/media/show/s01e01.dubbed.mkv",
+      "reference_track": 1,
+      "dubbed_track": 2,
+      "verdict": "constant",
+      "delay_ms": -1250,
+      "tolerance_ms": 20
+    },
+    {
+      "name": "23.976 vs 25 fps",
+      "reference": "D:/media/film/film.reference.mkv",
+      "dubbed": "D:/media/film/film.pal.mkv",
+      "verdict": "drift"
+    }
+  ]
+}

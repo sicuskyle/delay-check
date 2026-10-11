@@ -37,6 +37,7 @@
     "base_confidence": 20.0,
     "max_per_segment": 20.0,
     "segments_to_analyze": 8,
+    "constant_confidence_percent": 95,
     "penalty_factors": {
       "excellent": 1.0,
       "good": 0.95,

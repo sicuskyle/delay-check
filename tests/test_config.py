@@ -162,6 +162,19 @@ class TestConfig:
         assert c.app_name == "Delay Check"
 
 
+class TestConstantConfidencePercent:
+    def test_defaults_to_95(self):
+        assert Config().constant_confidence_percent == 95
+
+    def test_missing_key_defaults_to_95(self, tmp_path):
+        config_path = tmp_path / "config.json"
+        raw = json.loads(Config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        del raw["confidence_scoring"]["constant_confidence_percent"]
+        config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        assert Config(config_path).constant_confidence_percent == 95
+
+
 class TestKeepCache:
     def test_defaults_to_true(self):
         assert Config().keep_cache is True

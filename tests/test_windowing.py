@@ -3,8 +3,9 @@ from pathlib import Path
 import pytest
 
 from delay_check import windowing
+from delay_check.commons import AnalysisCancelled
 from delay_check.windowing import (
-    get_lowest, segments_times, _predict_delay_ms, _shifted_starts,
+    segments_times, _predict_delay_ms, _shifted_starts,
     segment_delays,
 )
 
@@ -47,15 +48,6 @@ class TestSegmentsTimes:
         # max_sec bigger than max_duration_sec -> every window clamps to 0
         result = list(segments_times(10, 20, n_segments=4))
         assert all(time == 0 for _, time in result)
-
-
-class TestGetLowest:
-    def test_returns_smaller_value(self):
-        assert get_lowest(3, 5) == 3
-        assert get_lowest(5, 3) == 3
-
-    def test_returns_a_when_equal(self):
-        assert get_lowest(4, 4) == 4
 
 
 class TestPredictDelayMs:
@@ -215,3 +207,20 @@ class TestSegmentDelaysTracking:
         assert len(scripted.calls) == 4
         assert results[2]["Delay"] == -105
         assert results[2]["Score"] == 90.0
+
+
+class TestSegmentDelaysCancellation:
+    @pytest.mark.asyncio
+    async def test_should_stop_ends_the_analysis_before_the_next_window(self, monkeypatch):
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
+        scripted = _ScriptedCorrelate([(-140, 85.0), (-140, 85.0), (-140, 85.0)])
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+
+        with pytest.raises(AnalysisCancelled):
+            await segment_delays(
+                Path("ref.wav"), Path("dub.wav"), max_sec=10,
+                should_stop=lambda: len(scripted.calls) >= 1,
+            )
+
+        assert len(scripted.calls) == 1

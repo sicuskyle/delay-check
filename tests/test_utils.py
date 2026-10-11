@@ -1,6 +1,10 @@
 import pytest
 
+import threading
+from pathlib import Path
+
 from delay_check import utils
+from delay_check.commons import AnalysisCancelled
 from delay_check.utils import (
     ms_to_timestamp, ms_to_seconds, sec_to_ms, get_audio_tracks, AudioProcessingError
 )
@@ -121,3 +125,73 @@ class TestFormatSize:
     ])
     def test_picks_the_unit(self, num_bytes, expected):
         assert utils.format_size(num_bytes) == expected
+
+
+class _SampleSource:
+    def __init__(self, sample_path):
+        self._sample_path = Path(sample_path)
+
+    def get_sample_path(self):
+        return self._sample_path
+
+
+class TestGetSamplePair:
+    def test_extracts_both_at_the_same_time(self, monkeypatch):
+        # Each extraction waits for the other to have started: this only
+        # finishes if the two really overlap.
+        both_started = threading.Barrier(2, timeout=10)
+
+        def fake_get_samples(file_info, should_stop=None):
+            both_started.wait()
+            return file_info.get_sample_path()
+
+        monkeypatch.setattr(utils, "get_samples", fake_get_samples)
+
+        pair = utils.get_sample_pair(_SampleSource("ref.wav"), _SampleSource("dub.wav"))
+
+        assert pair == (Path("ref.wav"), Path("dub.wav"))
+
+    def test_same_sample_on_both_sides_is_extracted_once(self, monkeypatch):
+        calls = []
+
+        def fake_get_samples(file_info, should_stop=None):
+            calls.append(file_info)
+            return file_info.get_sample_path()
+
+        monkeypatch.setattr(utils, "get_samples", fake_get_samples)
+
+        pair = utils.get_sample_pair(_SampleSource("same.wav"), _SampleSource("same.wav"))
+
+        assert pair == (Path("same.wav"), Path("same.wav"))
+        assert len(calls) == 1
+
+    def test_one_failure_stops_the_other_and_is_the_error_raised(self, monkeypatch):
+        dub_running = threading.Event()
+
+        def fake_get_samples(file_info, should_stop=None):
+            if file_info.get_sample_path().name == "ref.wav":
+                dub_running.wait(10)
+                raise AudioProcessingError("ref is broken")
+            dub_running.set()
+            for _ in range(1000):
+                if should_stop():
+                    raise AnalysisCancelled("stopped")
+                threading.Event().wait(0.01)
+            raise AssertionError("dub extraction was never told to stop")
+
+        monkeypatch.setattr(utils, "get_samples", fake_get_samples)
+
+        with pytest.raises(AudioProcessingError, match="ref is broken"):
+            utils.get_sample_pair(_SampleSource("ref.wav"), _SampleSource("dub.wav"))
+
+    def test_caller_should_stop_reaches_both_extractions(self, monkeypatch):
+        def fake_get_samples(file_info, should_stop=None):
+            assert should_stop() is True
+            raise AnalysisCancelled("stopped")
+
+        monkeypatch.setattr(utils, "get_samples", fake_get_samples)
+
+        with pytest.raises(AnalysisCancelled):
+            utils.get_sample_pair(
+                _SampleSource("ref.wav"), _SampleSource("dub.wav"), should_stop=lambda: True
+            )

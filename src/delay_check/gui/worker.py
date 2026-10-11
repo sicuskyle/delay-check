@@ -5,16 +5,19 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from delay_check.api import analyze
+from delay_check.commons import AnalysisCancelled
 from delay_check.utils import check_file, FileValidationError, AudioProcessingError
 
 
 class AnalysisWorker(QThread):
     """Runs one analysis off the GUI thread. The pipeline is asyncio-based,
     so it gets its own event loop here; results come back as queued signals.
+    Cancel it with requestInterruption(): the pipeline polls for it.
     """
     window_done = Signal(int, int, dict)
     succeeded = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(self, ref_path: Path, ref_track: int, dub_path: Path, dub_track: int,
                  parent=None):
@@ -29,8 +32,18 @@ class AnalysisWorker(QThread):
             ref_info = check_file(self._ref_path, "reference", self._ref_track)
             dub_info = check_file(self._dub_path, "dubbed", self._dub_track)
             result = asyncio.run(
-                analyze(ref_info, dub_info, on_window=self.window_done.emit)
+                analyze(
+                    ref_info, dub_info, on_window=self.window_done.emit,
+                    should_stop=self.isInterruptionRequested,
+                    # The details window reads the samples after the
+                    # analysis; MainWindow deletes them when keep_cache is off.
+                    keep_samples=True,
+                )
             )
+        except AnalysisCancelled:
+            logging.info("Delay check cancelled by user")
+            self.cancelled.emit()
+            return
         except (FileValidationError, AudioProcessingError) as e:
             logging.error(f"Delay check failed: {e}")
             self.failed.emit(str(e))

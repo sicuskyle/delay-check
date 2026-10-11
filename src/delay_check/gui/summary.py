@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 
-from delay_check.api import AnalysisResult
+from delay_check.api import AnalysisResult, Verdict
 from delay_check.utils import ms_to_seconds
 
 
@@ -72,11 +72,12 @@ def _progressive_check(progressive: dict | None) -> Check:
 
 
 def describe(result: AnalysisResult) -> Summary:
+    verdict = result.verdict
     delay = result.median_delay_ms
 
     # A delay trusted as constant is the whole answer, as in the CLI: drift
     # and progressive findings are only reported when it is not.
-    if result.is_constant:
+    if verdict is Verdict.CONSTANT:
         return Summary(
             True, "Constant delay found",
             [
@@ -90,38 +91,36 @@ def describe(result: AnalysisResult) -> Summary:
             ],
         )
 
-    # Drift takes precedence, matching the CLI.
-    drift = result.drift
-    progressive = result.progressive if drift is None else None
+    # Only the finding the verdict settled on is shown as detected.
+    drift = result.drift if verdict is Verdict.DRIFT else None
+    progressive = result.progressive if verdict is Verdict.PROGRESSIVE else None
 
     if delay is None:
         constant = Check("Constant delay", NOT_DETECTED)
-        details = []
     else:
         constant = Check(
             "Constant delay", NOT_CONSTANT,
             f"about {delay} ms, confidence {result.confidence_percent}%",
         )
-        details = []
 
-    if drift is not None:
+    if verdict is Verdict.DRIFT:
         headline = "The delay changes steadily over time"
-        details += _drift_lines(drift)
-    elif progressive is not None:
+        details = _drift_lines(drift)
+    elif verdict is Verdict.PROGRESSIVE:
         headline = "The delay jumps at specific points"
-        details += _progressive_lines(progressive)
-    elif delay is None:
+        details = _progressive_lines(progressive)
+    elif verdict is Verdict.UNRELATED:
         headline = "No reliable delay found"
-        details.append(
+        details = [
             "The audio files may not be related content, or they are different "
             "cuts/versions with added, removed or reordered scenes."
-        )
+        ]
     else:
         headline = "The delay is not constant"
-        details.append(
+        details = [
             "Review the audio files visually. Global timebase drift is ruled out; "
             "likely content edits or a frame-rate mismatch in part of the file."
-        )
+        ]
 
     return Summary(
         False, headline,

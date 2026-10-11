@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "ruff"]
-gui = ["PySide6>=6.6"]
+gui = ["PySide6>=6.6", "pyqtgraph>=0.13"]
 
 [project.urls]
 Homepage = "https://github.com/sicuskyle/delay-check"

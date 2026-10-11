@@ -54,6 +54,7 @@ class Config:
             "base_confidence": 20.0,
             "max_per_segment": 20.0,
             "segments_to_analyze": 8,
+            "constant_confidence_percent": 95,
             "penalty_factors": {
                 "excellent": 1.0,
                 "good": 0.95,
@@ -249,6 +250,13 @@ class Config:
     @property
     def segments_to_analyze(self) -> int:
         return self.get("confidence_scoring", "segments_to_analyze", default=8)
+
+    @property
+    def constant_confidence_percent(self) -> float:
+        """Confidence (see calculate_confidence) at or above which the median
+        delay is reported as a single constant offset for the whole file.
+        """
+        return self.get("confidence_scoring", "constant_confidence_percent", default=95)
 
     @property
     def penalty_factors(self) -> Dict[str, float]:

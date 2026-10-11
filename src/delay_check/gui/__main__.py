@@ -2,13 +2,15 @@ import sys
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from delay_check.commons import ToolError
+from delay_check.commons import ToolError, set_console_output
 from delay_check.config import get_config, ConfigError
 from delay_check.utils import initialize
 
 
 def main():
     app = QApplication(sys.argv)
+    # Progress is shown in the window; the pipeline's console output is off.
+    set_console_output(False)
 
     try:
         app.setApplicationName(get_config().app_name)
