@@ -71,6 +71,18 @@ def _shifted_starts(seg_st_time: float, predicted_delay_ms: float) -> tuple[floa
 # that cross it get retried with a pre-shifted read.
 TRACKING_DEVIATION_FRACTION = 0.2
 
+# The naive read of a window can only find a delay up to about 50 s (the
+# overlap floor on a 60 s window). A recap or a whole opening present on only
+# one side moves everything after it by more than that, and every window then
+# looks unrelated. A window that does not correlate, or leaves the trend, is
+# measured again inside this much dub audio on each side of where it should
+# be (reference seconds).
+WIDE_SEARCH_SEC = 240
+
+# In that wide search only lags where nearly the whole reference window lies
+# inside the dub read count; see find_offset_fgp.
+WIDE_SEARCH_MIN_OVERLAP = 0.9
+
 
 def _clamp_start(start: float, duration_sec: float, length_sec: float) -> float:
     """Keeps a read of length_sec inside the file. A tracked or speed-scaled
@@ -100,16 +112,21 @@ def _window_delay_ms(
 
 async def _correlate_window(
     ref_sample: Path, dub_sample: Path, ref_start: float, dub_start: float, max_sec,
-    speed_ratio: float = 1.0,
+    speed_ratio: float = 1.0, margin_sec: float = 0.0,
 ) -> tuple:
+    """Correlates max_sec of reference with the dub read from dub_start: the
+    same length (in reference time), plus 2*margin_sec when searching wide.
+    """
     ref_audio = await load_spinner(
         load_audio_sf, ref_sample, ref_start, max_sec, message="Ref audio"
     )
     dub_audio = await load_spinner(
-        load_audio_sf, dub_sample, dub_start, max_sec / speed_ratio, message="Dub audio"
+        load_audio_sf, dub_sample, dub_start, (max_sec + 2 * margin_sec) / speed_ratio,
+        message="Dub audio",
     )
     return await find_offset_fgp(
-        ref_audio, dub_audio, verbose=False, dub_stretch=speed_ratio
+        ref_audio, dub_audio, verbose=False, dub_stretch=speed_ratio,
+        min_overlap_fraction=WIDE_SEARCH_MIN_OVERLAP if margin_sec else None,
     )
 
 
@@ -173,6 +190,22 @@ async def segment_delays(
                 delay = _window_delay_ms(ref_start, dub_start, lag_ms, max_sec, speed_ratio)
                 return delay, score, ref_start
 
+            async def measure_wide(predicted_delay_ms: float) -> tuple[int, float, float]:
+                # The reference stays put; the dub is read around where the
+                # prediction puts it, WIDE_SEARCH_SEC to each side.
+                ref_start = _clamp_start(seg_st_time, ref_duration_sec, max_sec)
+                dub_len = (max_sec + 2 * WIDE_SEARCH_SEC) / speed_ratio
+                expected_dub = ref_start - predicted_delay_ms / 1000.0
+                dub_start = _clamp_start(
+                    expected_dub - WIDE_SEARCH_SEC / speed_ratio, dub_duration_sec, dub_len
+                )
+                lag_ms, score = await _correlate_window(
+                    ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio,
+                    margin_sec=WIDE_SEARCH_SEC,
+                )
+                delay = _window_delay_ms(ref_start, dub_start, lag_ms, max_sec, speed_ratio)
+                return delay, score, ref_start
+
             # The speed difference alone moves the delay by a known amount; the
             # tracking only has to follow what is left once that is removed.
             def speed_delay_ms(time_sec: float) -> float:
@@ -181,20 +214,29 @@ async def segment_delays(
             delay_ms, corr_score, ref_start = await measure(speed_delay_ms(seg_st_time))
 
             retried = False
+            reason = None
             if anchors:
                 middle = ref_start + max_sec / 2
                 expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
                 if abs(delay_ms - expected_ms) > deviation_cap_ms:
-                    echo(
-                        f"    Naive delay ({delay_ms} ms) diverges from tracked "
-                        f"trend ({expected_ms:.0f} ms)\n"
-                        f"    -- retrying with pre-shifted read"
-                    )
-                    predicted_ms = (
-                        speed_delay_ms(seg_st_time) + _predict_delay_ms(anchors, seg_st_time)
-                    )
-                    delay_ms, corr_score, ref_start = await measure(predicted_ms)
-                    retried = True
+                    reason = f"diverges from tracked trend ({expected_ms:.0f} ms)"
+            if reason is None and corr_score < confidence_threshold:
+                reason = "did not correlate"
+
+            if reason is not None:
+                echo(
+                    f"    Naive delay ({delay_ms} ms) {reason}\n"
+                    f"    -- searching {WIDE_SEARCH_SEC} s to each side"
+                )
+                predicted_ms = speed_delay_ms(seg_st_time)
+                if anchors:
+                    predicted_ms += _predict_delay_ms(anchors, seg_st_time)
+                wide = await measure_wide(predicted_ms)
+                retried = True
+                # Keep whichever read matched better: a real jump the naive
+                # read already caught scores the same either way.
+                if wide[1] > corr_score:
+                    delay_ms, corr_score, ref_start = wide
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 

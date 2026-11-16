@@ -105,6 +105,16 @@ class TestDescribe:
         assert _tags(summary) == [NOT_CONSTANT, DETECTED, NOT_DETECTED]
         assert "Review the audio files visually" not in _text(summary)
 
+    def test_unmatched_intro_is_pointed_out(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0,
+            unmatched_edges=[{"edge": "start", "start_sec": 0.0, "end_sec": 60.0}],
+        ))
+
+        assert summary.ok
+        assert "The intro does not match (00:00:00.000 - 00:01:00.000)" in _text(summary)
+
     def test_drift_names_the_conversion_and_the_delay_left_after_it(self):
         drift = dict(_DRIFT, conversion="25 -> 23.976 fps", delay_after_tempo_ms=-40)
         summary = describe(AnalysisResult(segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=drift))

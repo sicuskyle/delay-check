@@ -115,6 +115,35 @@ class TestEvaluate:
         assert _verdict(delays, scores).verdict is Verdict.UNRELATED
 
 
+class TestUnmatchedEdges:
+    def test_intro_that_does_not_match_is_reported(self):
+        # A dubbed opening song: the first window measures nothing.
+        delays = [-50089, -10, -11, -9, -10, -10, -9, -9]
+        scores = [17.3, 21.2, 39.0, 94.5, 25.0, 32.9, 82.8, 97.0]
+
+        result = _verdict(delays, scores)
+
+        assert result.verdict is Verdict.CONSTANT
+        assert result.unmatched_edges == [{"edge": "start", "start_sec": 0.0, "end_sec": 60.0}]
+
+    def test_ending_that_does_not_match_is_reported(self):
+        delays = [120] * 7 + [33000]
+        scores = [40] * 7 + [6]
+
+        result = _verdict(delays, scores)
+
+        assert [edge["edge"] for edge in result.unmatched_edges] == ["end"]
+
+    def test_matching_edges_report_nothing(self):
+        assert _verdict([120] * 8).unmatched_edges == []
+
+    def test_unrelated_audio_reports_no_edges(self):
+        # Nothing matches anywhere: the edges say nothing particular.
+        result = _verdict([-4000, 2210, 15, -870, 3300, -120, 990, -2500], [8.0] * 8)
+
+        assert result.unmatched_edges == []
+
+
 class TestEvaluateWithSpeed:
     _PAL = 25 / (24000 / 1001)
 

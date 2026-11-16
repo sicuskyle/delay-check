@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
-from delay_check.utils import ms_to_seconds
+from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
 DETECTED = "Detected"
@@ -78,7 +78,25 @@ def _progressive_check(progressive: dict | None) -> Check:
     )
 
 
+def _edge_lines(result: AnalysisResult) -> list[str]:
+    lines = []
+    for edge in result.unmatched_edges:
+        part = "intro" if edge["edge"] == "start" else "ending"
+        lines.append(
+            f"The {part} does not match ({ms_to_timestamp(sec_to_ms(edge['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(edge['end_sec']))}): it likely differs between "
+            f"the files and the result does not cover it. Check it by hand."
+        )
+    return lines
+
+
 def describe(result: AnalysisResult) -> Summary:
+    summary = _describe(result)
+    summary.details += _edge_lines(result)
+    return summary
+
+
+def _describe(result: AnalysisResult) -> Summary:
     verdict = result.verdict
     delay = result.median_delay_ms
 

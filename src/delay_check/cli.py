@@ -8,7 +8,7 @@ from delay_check import __version__
 from delay_check.config import get_config, ConfigError
 from delay_check.commons import print_Title, print_subt, load_spinner
 from delay_check.utils import (
-    initialize, extension_lists, ms_to_seconds,
+    initialize, extension_lists, ms_to_seconds, ms_to_timestamp, sec_to_ms,
     check_file, get_sample_pair, discard_samples, clear_cache, format_size,
     FileValidationError, AudioProcessingError
 )
@@ -73,6 +73,90 @@ def _report_progressive(progressive: dict) -> None:
     )
 
 
+def _report_result(result, dub_file_info: FileInfo):
+    """Prints the verdict; returns the delay when it is constant."""
+    verdict = result.verdict
+    median_delay_ms = result.median_delay_ms
+    reliable = f"{len(result.correlated_delays)}/{len(result.segments)}"
+
+    if verdict is Verdict.DRIFT:
+        _report_drift(result.drift)
+        print("\n No constant delay: the dub plays at a different speed.")
+        return None
+
+    if verdict is Verdict.PROGRESSIVE:
+        _report_progressive(result.progressive)
+        print(
+            "\n No constant delay: the delay jumps at specific points rather "
+            "than staying constant or drifting smoothly."
+        )
+        return None
+
+    if verdict is Verdict.UNRELATED:
+        print_subt("Warning: No confidence found in the correlation", 55, center=True)
+        print(
+            f"\n Windows that correlated: {reliable}\n"
+            "\n Case: No reliable delay found between these audio files.\n"
+            " Possible causes:\n"
+            "  1. The audio files are not related content\n"
+            "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
+            "    Unrated, etc.) with added/removed/reordered scenes or different music"
+        )
+        return None
+
+    print_subt("### Delay Results ###", 55, center=True)
+    print(f" ### Correlated windows: {reliable}")
+    print(
+        f" ### Estimated Delay: ({median_delay_ms} ms) "
+        f"| ({ms_to_seconds(median_delay_ms)} Seconds)"
+    )
+
+    print_confidence_strategy()
+
+    print_subt("### Confidence level ###", 55, center=True)
+    if verdict is Verdict.CONSTANT:
+        print(f" ### Delay: ({median_delay_ms} ms) (constant)")
+        print(f" ### Confidence percentage: ({result.confidence_percent})")
+        print("-" * 55)
+        logging.info(f"Delay {median_delay_ms} file: {dub_file_info.path}")
+        return median_delay_ms
+
+    print(f" ### Delay: {median_delay_ms} ms (not constant)")
+    print(f" ### Confidence percentage: ({result.confidence_percent})")
+    print("-" * 55)
+    if result.out_of_sync:
+        print(f"\nDifferences > {config.drift_tolerance['poor']} ms found:\n")
+        print("Segment # | Delay     | Drift")
+        print("-" * 55)
+        for segment in result.out_of_sync:
+            idx = segment.get('segment_index')
+            delay = segment.get('delay_found')
+            drift_amount = segment.get('drift_amount')
+            print(f"    #{idx:<5} | {delay:>6}ms | {drift_amount:>6} ms")
+    print("\nRecommendation: Visually review the audio files")
+    print(
+        "\nPossible causes (steady drift and stepped delay already ruled out):\n"
+        "  1. Part of the file differs in content (a replaced or re-edited\n"
+        "     scene, different music)\n"
+        "  2. Too few windows correlated to confirm a single delay"
+    )
+    return None
+
+
+def _report_unmatched_edges(result) -> None:
+    for edge in result.unmatched_edges:
+        part = "intro" if edge["edge"] == "start" else "ending"
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(edge['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(edge['end_sec']))}"
+        )
+        print(
+            f"\n Note: the {'first' if edge['edge'] == 'start' else 'last'} window ({span}) "
+            f"does not match: the {part} likely differs between the files.\n"
+            f" The result above does not cover it; check the {part} by hand."
+        )
+
+
 async def delay_check():
     try:
         ref_file, dub_file = initargs()
@@ -96,72 +180,9 @@ async def delay_check():
                 discard_samples(ref_sample_path, dub_sample_path)
 
         result = evaluate(segment_results, speed)
-        verdict = result.verdict
-        median_delay_ms = result.median_delay_ms
-        reliable = f"{len(result.correlated_delays)}/{len(segment_results)}"
-
-        if verdict is Verdict.DRIFT:
-            _report_drift(result.drift)
-            print("\n No constant delay: the dub plays at a different speed.")
-            return None
-
-        if verdict is Verdict.PROGRESSIVE:
-            _report_progressive(result.progressive)
-            print(
-                "\n No constant delay: the delay jumps at specific points rather "
-                "than staying constant or drifting smoothly."
-            )
-            return None
-
-        if verdict is Verdict.UNRELATED:
-            print_subt("Warning: No confidence found in the correlation", 55, center=True)
-            print(
-                f"\n Windows that correlated: {reliable}\n"
-                "\n Case: No reliable delay found between these audio files.\n"
-                " Possible causes:\n"
-                "  1. The audio files are not related content\n"
-                "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
-                "    Unrated, etc.) with added/removed/reordered scenes or different music"
-            )
-            return None
-
-        print_subt("### Delay Results ###", 55, center=True)
-        print(f" ### Correlated windows: {reliable}")
-        print(
-            f" ### Estimated Delay: ({median_delay_ms} ms) "
-            f"| ({ms_to_seconds(median_delay_ms)} Seconds)"
-        )
-
-        print_confidence_strategy()
-
-        print_subt("### Confidence level ###", 55, center=True)
-        if verdict is Verdict.CONSTANT:
-            print(f" ### Delay: ({median_delay_ms} ms) (constant)")
-            print(f" ### Confidence percentage: ({result.confidence_percent})")
-            print("-" * 55)
-            logging.info(f"Delay {median_delay_ms} file: {dub_file_info.path}")
-            return median_delay_ms
-
-        print(f" ### Delay: {median_delay_ms} ms (not constant)")
-        print(f" ### Confidence percentage: ({result.confidence_percent})")
-        print("-" * 55)
-        if result.out_of_sync:
-            print(f"\nDifferences > {config.drift_tolerance['poor']} ms found:\n")
-            print("Segment # | Delay     | Drift")
-            print("-" * 55)
-            for segment in result.out_of_sync:
-                idx = segment.get('segment_index')
-                delay = segment.get('delay_found')
-                drift_amount = segment.get('drift_amount')
-                print(f"    #{idx:<5} | {delay:>6}ms | {drift_amount:>6} ms")
-        print("\nRecommendation: Visually review the audio files")
-        print(
-            "\nPossible causes (steady drift and stepped delay already ruled out):\n"
-            "  1. Part of the file differs in content (a replaced or re-edited\n"
-            "     scene, different music)\n"
-            "  2. Too few windows correlated to confirm a single delay"
-        )
-        return None
+        delay = _report_result(result, dub_file_info)
+        _report_unmatched_edges(result)
+        return delay
 
     except (FileValidationError, AudioProcessingError) as e:
         print(f"\n[ERROR] Process failed: {e}")

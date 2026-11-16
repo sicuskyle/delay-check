@@ -100,6 +100,23 @@ class TestDelayCheckOutcomes:
         assert "Recommendation: Visually review" not in out
 
     @pytest.mark.asyncio
+    async def test_constant_with_an_unmatched_intro_still_returns_the_delay(
+        self, monkeypatch, capsys
+    ):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=-10,
+            correlated_delays=[-10] * 7, confidence_percent=100.0,
+            unmatched_edges=[{"edge": "start", "start_sec": 0.0, "end_sec": 60.0}],
+        )
+
+        result = await cli.delay_check()
+
+        assert result == -10
+        out = capsys.readouterr().out
+        assert "first window (00:00:00.000 - 00:01:00.000) does not match" in out
+        assert "intro likely differs" in out
+
+    @pytest.mark.asyncio
     async def test_unrelated_returns_none(self, monkeypatch, capsys):
         _patch_pipeline(monkeypatch, Verdict.UNRELATED)
 

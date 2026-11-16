@@ -138,11 +138,14 @@ class _ScriptedCorrelate:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self.margins = []
 
     async def __call__(
-        self, ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio=1.0
+        self, ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio=1.0,
+        margin_sec=0.0,
     ):
         self.calls.append((ref_start, dub_start))
+        self.margins.append(margin_sec)
         return self.responses.pop(0)
 
 
@@ -153,23 +156,46 @@ class TestSegmentDelaysTracking:
     """
 
     @pytest.mark.asyncio
-    async def test_first_window_is_never_retried(self, monkeypatch):
-        # No anchors exist yet when window #1 is processed, so the
-        # deviation check is skipped unconditionally regardless of the
-        # naive result.
+    async def test_window_that_does_not_correlate_is_searched_wide(self, monkeypatch):
+        # Even the first window, with no trend to compare against: a recap
+        # only on one side puts the delay beyond what the naive read sees.
         monkeypatch.setattr(windowing, "config", _FakeConfig())
         monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
         scripted = _ScriptedCorrelate([
-            (99999, 5.0),  # window1 naive -- wildly off, but nothing to compare against
-            (-140, 85.0),  # window2 naive
-            (-150, 80.0),  # window3 naive
+            (99999, 5.0),    # window1 naive -- did not correlate
+            (-30000, 60.0),  # window1 wide search -> anchor at -30 s
+            (-140, 85.0),    # window2 naive: far from the -30 s trend
+            (15000, 70.0),   # window2 wide search
+            (-150, 80.0),    # window3 naive: far from the trend too
+            (60000, 70.0),   # window3 wide search
         ])
         monkeypatch.setattr(windowing, "_correlate_window", scripted)
 
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
 
-        assert len(scripted.calls) == 3  # no retry call inserted
+        wide = windowing.WIDE_SEARCH_SEC
+        assert scripted.margins == [0.0, wide, 0.0, wide, 0.0, wide]
+        # Wide read starts at 0 (clamped); delay = 5 s - (5 s - lag) = lag.
+        assert results[0]["Delay"] == -30000
+        assert results[0]["Score"] == 60.0
+        assert results[0]["Retried"]
+
+    @pytest.mark.asyncio
+    async def test_wide_search_is_kept_only_when_it_matches_better(self, monkeypatch):
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
+        scripted = _ScriptedCorrelate([
+            (99999, 5.0),   # window1 naive -- did not correlate
+            (12345, 4.0),   # window1 wide search -- no better
+            (-140, 85.0),
+            (-150, 80.0),
+        ])
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
         assert results[0]["Delay"] == 99999
+        assert results[0]["Score"] == 5.0
 
     @pytest.mark.asyncio
     async def test_on_window_is_called_once_per_window_with_its_result(self, monkeypatch):
@@ -204,27 +230,26 @@ class TestSegmentDelaysTracking:
         assert [s["Delay"] for s in results] == [-100, -140, -150]
 
     @pytest.mark.asyncio
-    async def test_naive_result_diverging_triggers_retry_with_shifted_read(self, monkeypatch):
+    async def test_naive_result_diverging_triggers_a_wide_search(self, monkeypatch):
         monkeypatch.setattr(windowing, "config", _FakeConfig())
         monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
         # max_sec=10 -> deviation_cap_ms = 10*1000*0.2 = 2000
         scripted = _ScriptedCorrelate([
-            (-100, 90.0),  # window1 naive -> anchor (0.0, -100.0)
-            (3000, 10.0),  # window2 naive: |3000 - (-100)| = 3100 > 2000 -> retry
-            (350, 40.0),   # window2 retry residual
-            (-140, 85.0),  # window3 naive: predicted from 2 anchors is far enough
-                           # away that this naive result stays within tolerance
+            (-100, 90.0),     # window1 naive -> anchor
+            (3000, 10.0),     # window2 naive: |3000 - (-100)| = 3100 > 2000 -> retry
+            (-44750, 40.0),   # window2 wide search
+            (-140, 85.0),     # window3 naive
         ])
         monkeypatch.setattr(windowing, "_correlate_window", scripted)
 
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
 
         assert len(scripted.calls) == 4  # one retry call was inserted
-        # Retry call used the predicted delay (-100, zero-order hold from the
-        # single prior anchor) to pre-shift the "ahead" side (dub, since the
-        # prediction is negative) by 0.1s forward from the nominal t=45.0.
-        assert scripted.calls[2] == (45.0, 45.1)
-        # Reported delay = predicted (-100) + retried residual (350) = 250.
+        # The reference stays at the planned t=45; the dub is read from
+        # WIDE_SEARCH_SEC before where the trend puts it, clamped to 0 here.
+        assert scripted.calls[2] == (45.0, 0.0)
+        assert scripted.margins[2] == windowing.WIDE_SEARCH_SEC
+        # Delay at the window middle: (45 + 5) - (0 + 5 - 44.75) = 0.25 s.
         assert results[1]["Delay"] == 250
         assert results[1]["Score"] == 40.0
 

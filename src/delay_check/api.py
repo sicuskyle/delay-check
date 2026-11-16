@@ -51,6 +51,9 @@ class AnalysisResult:
     out_of_sync: list[dict] = field(default_factory=list)
     # The frame-rate conversion check (see speed.detect_speed_ratio).
     speed: dict | None = None
+    # The first and/or last window when they measured nothing while the rest
+    # did: the intro or the ending likely differs between the two files.
+    unmatched_edges: list[dict] = field(default_factory=list)
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -65,6 +68,22 @@ class AnalysisResult:
         trustworthy (unrelated audio, drift, progressive jumps, edits).
         """
         return self.median_delay_ms if self.is_constant else None
+
+
+def _unmatched_edges(segment_results: list[dict]) -> list[dict]:
+    """The first and last windows, when they measured nothing although the
+    windows next to them did. Intros and endings are where the two tracks
+    most often differ in content (a dubbed opening song, other credits), and
+    the verdict then only covers what is in between.
+    """
+    if len(segment_results) < MIN_RELIABLE_WINDOWS:
+        return []
+    ordered = sorted(segment_results, key=lambda s: s["StartSec"])
+    edges = []
+    for name, edge, neighbour in (("start", ordered[0], ordered[1]), ("end", ordered[-1], ordered[-2])):
+        if not edge["Reliable"] and neighbour["Reliable"]:
+            edges.append({"edge": name, "start_sec": edge["StartSec"], "end_sec": edge["EndSec"]})
+    return edges
 
 
 def evaluate(segment_results: list[dict], speed: dict | None = None) -> AnalysisResult:
@@ -84,6 +103,7 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
         segment["Reliable"] = reliable
     reliable = [s for s in segment_results if s["Reliable"]]
     result.correlated_delays = [s["Delay"] for s in reliable]
+    result.unmatched_edges = _unmatched_edges(segment_results)
 
     if speed is not None and speed.get("label"):
         result.verdict = Verdict.DRIFT

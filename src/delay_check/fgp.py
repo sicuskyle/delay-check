@@ -84,11 +84,17 @@ def stretch_frames(features: np.ndarray, factor: float) -> np.ndarray:
 
 async def find_offset_fgp(
     reference: np.ndarray, dubbed: np.ndarray, sr=None, n_fft=None, verbose=True,
-    dub_stretch: float = 1.0,
+    dub_stretch: float = 1.0, min_overlap_fraction: float | None = None,
 ) -> tuple:
     """Returns (lag_ms, score). With dub_stretch != 1 the dub's features are
     stretched by that factor first (see stretch_frames), and the lag is
     measured on the reference's time scale.
+
+    min_overlap_fraction overrides the configured share of the shorter
+    input that has to overlap for a lag to count. A search of a short
+    reference inside a much longer dub passes a high value, so only lags
+    where the whole reference lies inside the dub are considered: partial
+    overlaps at the edges are where unrelated audio peaks.
     """
     if sr is None:
         sr = config.sample_rate
@@ -130,7 +136,9 @@ async def find_offset_fgp(
     n_contributing_rows = max(int(valid_rows.sum()), 1)
     score_curve = corr_sum / (n_contributing_rows * np.maximum(overlap, 1))
 
-    min_overlap = max(config.min_overlap_frames, config.min_overlap_fraction * min(n1, n2))
+    if min_overlap_fraction is None:
+        min_overlap_fraction = config.min_overlap_fraction
+    min_overlap = max(config.min_overlap_frames, min_overlap_fraction * min(n1, n2))
     valid_lags = overlap >= min_overlap
     if not np.any(valid_lags):
         # Degenerate case (very short clips): no lag clears the overlap

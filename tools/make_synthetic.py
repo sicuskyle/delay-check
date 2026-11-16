@@ -5,7 +5,7 @@ case keeps the real-world difficulty of comparing two different language
 tracks -- only music and effects are shared.
 
     python tools/make_synthetic.py --ref REF --dub DUB --out DIR
-        [--base-delay-ms N] [--unrelated FILE ...]
+        [--base-delay-ms N] [--unrelated FILE ...] [--foreign FILE]
 
 Writes the edited dubbed tracks to DIR as mono FLAC and a manifest
 (DIR/synthetic_cases.json) in the format tools/regression.py reads. Files
@@ -24,9 +24,17 @@ from pathlib import Path
 
 SAMPLE_RATE = 48000
 
+FOREIGN = "foreign"
+
+# Where in the --foreign file inserted audio starts being taken from (past
+# its own intro, so it is ordinary programme content).
+FOREIGN_OFFSET_SEC = 600
+
 # (name, verdict, edits, tempo)
-# edits: (time_sec on the original dub, ms) -- ms > 0 inserts that much
-# silence there, ms < 0 cuts that much audio starting there.
+# edits: (time_sec on the original dub, ms[, FOREIGN]) -- ms > 0 inserts that
+# much silence there (or audio from --foreign when marked FOREIGN), ms < 0
+# cuts that much audio starting there. A cut and a FOREIGN insert of the same
+# length at the same time replace that stretch with other content.
 # tempo: atempo factor for the whole dub (> 1 plays it faster).
 CASES = [
     ("constant_plus_350", "constant", [(0, 350)], None),
@@ -55,10 +63,36 @@ CASES += [
      [(0, 250), (900, 400), (2100, 700)], None),
 ]
 
+# Intros and endings that differ between the two tracks.
+CASES += [
+    # A distributor logo only on the dub: everything after it is later.
+    ("intro_logo_5s", "constant", [(0, 5000, FOREIGN)], None),
+    # A "previously on" recap only on the dub, longer than a window can see.
+    ("intro_recap_75s", "constant", [(0, 75000, FOREIGN)], None),
+    # Same length, different content (a dubbed opening song).
+    ("intro_replaced_90s", "constant", [(0, -90000), (0, 90000, FOREIGN)], None),
+    # The opening is shorter on the dub.
+    ("intro_cut_20s", "progressive", [(40, -20000)], None),
+    # Cold open, then the whole opening removed from the dub.
+    ("intro_removed_90s", "progressive", [(60, -90000)], None),
+    # Different end credits, same length.
+    ("outro_replaced_60s", "constant", [(2990, -60000), (2990, 60000, FOREIGN)], None),
+]
 
-def build_filter(edits: list[tuple[float, int]], tempo: float | None) -> str:
+# Which edges the analysis should report as not matching. Only checked for
+# the cases listed; the replaced ending is left out because the last window
+# only half overlaps it.
+UNMATCHED_EDGES = {
+    "intro_logo_5s": [],
+    "intro_recap_75s": [],
+    "intro_replaced_90s": ["start"],
+}
+
+
+def build_filter(edits: list[tuple], tempo: float | None) -> str:
     """One filter graph: the dub is cut into pieces at each edit point and
-    put back together with silence inserted or audio skipped there.
+    put back together with silence or foreign audio inserted, or audio
+    skipped, there. Foreign audio comes from input 1, taken in order.
     """
     head = f"[0:a]aformat=sample_rates={SAMPLE_RATE}:channel_layouts=mono"
     if tempo is not None:
@@ -66,32 +100,53 @@ def build_filter(edits: list[tuple[float, int]], tempo: float | None) -> str:
     if not edits:
         return head + "[out]"
 
-    pieces, silences = [], []
+    pieces = []
     pos = 0.0
-    for t, ms in sorted(edits):
+    # At the same time, cuts go before inserts so a replacement inserts
+    # once the replaced stretch has been skipped.
+    for t, ms, *kind in sorted(edits, key=lambda e: (e[0], e[1] > 0)):
         if t > pos:
-            pieces.append((pos, t))
+            pieces.append(("dub", pos, t))
         if ms > 0:
-            pieces.append(("silence", ms / 1000))
+            pieces.append((kind[0] if kind else "silence", ms / 1000))
             pos = max(pos, t)
         else:
             pos = max(pos, t) + (-ms) / 1000
-    pieces.append((pos, None))
+    pieces.append(("dub", pos, None))
 
-    trims = [p for p in pieces if p[0] != "silence"]
-    parts = [head + f",asplit={len(trims)}" + "".join(f"[s{i}]" for i in range(len(trims)))]
+    dub_pieces = [p for p in pieces if p[0] == "dub"]
+    foreign_pieces = [p for p in pieces if p[0] == FOREIGN]
+    parts = [
+        head + f",asplit={len(dub_pieces)}"
+        + "".join(f"[s{i}]" for i in range(len(dub_pieces)))
+    ]
+    if foreign_pieces:
+        parts.append(
+            f"[1:a]aformat=sample_rates={SAMPLE_RATE}:channel_layouts=mono,"
+            f"asplit={len(foreign_pieces)}"
+            + "".join(f"[f{i}]" for i in range(len(foreign_pieces)))
+        )
     labels = []
-    trim_index = 0
+    dub_index = foreign_index = 0
+    foreign_pos = FOREIGN_OFFSET_SEC
     for i, piece in enumerate(pieces):
         if piece[0] == "silence":
             parts.append(
                 f"anullsrc=r={SAMPLE_RATE}:cl=mono,atrim=duration={piece[1]:.4f}[p{i}]"
             )
+        elif piece[0] == FOREIGN:
+            end = foreign_pos + piece[1]
+            parts.append(
+                f"[f{foreign_index}]atrim=start={foreign_pos:.4f}:end={end:.4f},"
+                f"asetpts=PTS-STARTPTS[p{i}]"
+            )
+            foreign_pos = end
+            foreign_index += 1
         else:
-            start, end = piece
+            _, start, end = piece
             bounds = f"start={start:.4f}" + (f":end={end:.4f}" if end is not None else "")
-            parts.append(f"[s{trim_index}]atrim={bounds},asetpts=PTS-STARTPTS[p{i}]")
-            trim_index += 1
+            parts.append(f"[s{dub_index}]atrim={bounds},asetpts=PTS-STARTPTS[p{i}]")
+            dub_index += 1
         labels.append(f"[p{i}]")
     parts.append("".join(labels) + f"concat=n={len(labels)}:v=0:a=1[out]")
     return ";".join(parts)
@@ -100,23 +155,31 @@ def build_filter(edits: list[tuple[float, int]], tempo: float | None) -> str:
 def expected_for(verdict: str, edits, base_delay_ms: int) -> dict:
     """What the analysis should answer for a case. Steps are listed in dub
     time; the analysis measures them in reference time, so only their
-    count and sizes are checked, not their exact position.
+    count and sizes are checked, not their exact position. Edits at the same
+    time add up to one step (a replacement adds up to none).
     """
     expected: dict = {"verdict": verdict}
+    by_time: dict[float, int] = {}
+    for t, ms, *_ in edits:
+        by_time[t] = by_time.get(t, 0) + ms
     if verdict == "constant":
-        expected["delay_ms"] = base_delay_ms - sum(ms for _, ms in edits)
+        expected["delay_ms"] = base_delay_ms - sum(by_time.values())
         expected["tolerance_ms"] = 25
     elif verdict == "progressive":
-        start = base_delay_ms - sum(ms for t, ms in edits if t == 0)
-        expected["steps_ms"] = [-ms for t, ms in sorted(edits) if t > 0]
-        expected["start_delay_ms"] = start
+        expected["steps_ms"] = [-ms for t, ms in sorted(by_time.items()) if t > 0 and ms]
+        expected["start_delay_ms"] = base_delay_ms - by_time.get(0, 0)
     return expected
 
 
-def render(dub: Path, out_file: Path, edits, tempo) -> None:
+def render(dub: Path, out_file: Path, edits, tempo, foreign: Path | None) -> None:
+    inputs = ["-i", str(dub)]
+    if any(len(e) > 2 and e[2] == FOREIGN for e in edits):
+        if foreign is None:
+            raise SystemExit(f"{out_file.name} needs --foreign")
+        inputs += ["-i", str(foreign)]
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(dub), "-filter_complex", build_filter(edits, tempo),
+        *inputs, "-filter_complex", build_filter(edits, tempo),
         "-map", "[out]", "-c:a", "flac", "-sample_fmt", "s16", str(out_file),
     ]
     subprocess.run(cmd, check=True)
@@ -131,6 +194,9 @@ def main() -> int:
                         help="known constant delay between --ref and --dub")
     parser.add_argument("--unrelated", type=Path, nargs="*", default=[],
                         help="audio from other titles, checked against --ref")
+    parser.add_argument("--foreign", type=Path,
+                        help="audio from another title, used for intros and endings "
+                             "that differ (logos, recaps, other songs)")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -149,13 +215,15 @@ def main() -> int:
             print(f"[skip ] {out_file.name} already exists")
         else:
             print(f"[build] {out_file.name}", flush=True)
-            render(args.dub, out_file, edits, tempo)
+            render(args.dub, out_file, edits, tempo, args.foreign)
         case = {
             "name": f"synthetic: {name}",
             "reference": args.ref.as_posix(),
             "dubbed": out_file.as_posix(),
         }
         case.update(expected_for(verdict, edits, args.base_delay_ms))
+        if name in UNMATCHED_EDGES:
+            case["unmatched_edges"] = UNMATCHED_EDGES[name]
         if tempo is not None:
             case["drift_percent"] = abs(tempo - 1) * 100
             case["conversion"] = CONVERSIONS[name]
