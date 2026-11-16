@@ -5,7 +5,8 @@ import pytest
 from delay_check import windowing
 from delay_check.commons import AnalysisCancelled
 from delay_check.windowing import (
-    segments_times, _predict_delay_ms, _shifted_starts,
+    segments_times, _predict_delay_ms, _shifted_starts, _clamp_start,
+    _window_delay_ms,
     segment_delays,
 )
 
@@ -70,11 +71,50 @@ class TestShiftedStarts:
     def test_zero_predicted_delay_keeps_both_at_nominal(self):
         assert _shifted_starts(100.0, 0.0) == (100.0, 100.0)
 
-    def test_positive_predicted_delay_shifts_ref_forward(self):
-        # ref leads -> ref reads further into itself, dub stays put.
+    def test_positive_predicted_delay_reads_the_dub_earlier(self):
+        # The dub's content comes earlier -> read the dub that much before;
+        # the reference stays at the planned time.
         ref_start, dub_start = _shifted_starts(100.0, 2500.0)
-        assert ref_start == pytest.approx(102.5)
-        assert dub_start == 100.0
+        assert ref_start == 100.0
+        assert dub_start == pytest.approx(97.5)
+
+    def test_moves_the_reference_instead_when_the_dub_would_start_before_zero(self):
+        ref_start, dub_start = _shifted_starts(1.0, 2500.0)
+        assert ref_start == pytest.approx(2.5)
+        assert dub_start == 0.0
+
+
+class TestClampStart:
+    def test_inside_the_file_is_kept(self):
+        assert _clamp_start(100.0, 3000.0, 60.0) == 100.0
+
+    def test_past_the_end_is_pulled_back_so_the_read_fits(self):
+        # The 23.976 -> 25 fps crash: a tracked read beyond the end of the file.
+        assert _clamp_start(2990.0, 3000.0, 60.0) == 2940.0
+
+    def test_negative_is_clamped_to_zero(self):
+        assert _clamp_start(-3.0, 3000.0, 60.0) == 0.0
+
+    def test_file_shorter_than_the_read_starts_at_zero(self):
+        assert _clamp_start(10.0, 30.0, 60.0) == 0.0
+
+
+class TestWindowDelayMs:
+    def test_same_speed_is_read_offset_plus_lag(self):
+        assert _window_delay_ms(100.0, 97.5, 350, 60.0, 1.0) == 2850
+
+    def test_faster_dub_matches_the_window_middle(self):
+        # Dub 25/24 faster, in sync at 0: reference 130 s (window middle) is
+        # dub 124.8 s, so the delay there is 5200 ms. Reading the dub at
+        # 100/ratio = 96 s, its middle content lands exactly on the
+        # reference's middle -> zero residual lag.
+        ratio = 25 / 24
+        assert _window_delay_ms(100.0, 100.0 / ratio, 0, 60.0, ratio) == 5200
+
+    def test_residual_lag_is_on_the_reference_scale(self):
+        ratio = 25 / 24
+        base = _window_delay_ms(100.0, 96.0, 0, 60.0, ratio)
+        assert _window_delay_ms(100.0, 96.0, 480, 60.0, ratio) - base == 461
 
     def test_negative_predicted_delay_shifts_dub_forward(self):
         # dub leads -> dub reads further into itself, ref stays put.
@@ -99,7 +139,9 @@ class _ScriptedCorrelate:
         self.responses = list(responses)
         self.calls = []
 
-    async def __call__(self, ref_sample, dub_sample, ref_start, dub_start, max_sec):
+    async def __call__(
+        self, ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio=1.0
+    ):
         self.calls.append((ref_start, dub_start))
         return self.responses.pop(0)
 
@@ -224,3 +266,25 @@ class TestSegmentDelaysCancellation:
             )
 
         assert len(scripted.calls) == 1
+
+
+class TestSegmentDelaysSpeedRatio:
+    @pytest.mark.asyncio
+    async def test_reads_the_dub_where_the_speed_puts_the_reference(self, monkeypatch):
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
+        ratio = 1.25
+        scripted = _ScriptedCorrelate([(0, 50.0)] * 3)
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+
+        results = await segment_delays(
+            Path("ref.wav"), Path("dub.wav"), max_sec=10, speed_ratio=ratio
+        )
+
+        # The dub lasts 100 s, i.e. 125 s of reference time, so the windows
+        # span the whole 100 s reference; each one reads the dub at t/ratio.
+        assert [call[0] for call in scripted.calls] == [0.0, 45.0, 90.0]
+        assert [call[1] for call in scripted.calls] == pytest.approx([0.0, 36.0, 72.0])
+        # Zero residual lag -> the delay is what the speed alone predicts at
+        # each window's middle: t * (1 - 1/ratio).
+        assert [s["Delay"] for s in results] == [1000, 10000, 19000]

@@ -40,7 +40,9 @@ def window_rows(result: AnalysisResult) -> list[list[str]]:
             segment["End"],
             f"{segment['Delay']} ms",
             f"{segment['Score']}%",
-            "Yes" if segment["Score"] >= threshold else "No",
+            # Set by evaluate(): a window also counts when another window
+            # landed on the same delay, even with a lower score.
+            "Yes" if segment.get("Reliable", segment["Score"] >= threshold) else "No",
             "Yes" if segment.get("Retried") else "",
         ]
         for index, segment in enumerate(result.segments, start=1)

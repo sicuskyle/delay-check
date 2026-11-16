@@ -1,6 +1,7 @@
 import pytest
 
-from delay_check import api, cli
+from delay_check import cli
+from delay_check.api import AnalysisResult, Verdict
 from delay_check.cli import initargs
 
 
@@ -29,13 +30,13 @@ _PROGRESSIVE = {
 }
 
 
-def _patch_pipeline(
-    monkeypatch, *, median_delay_ms, correlated_delays=None, drift=None,
-    progressive=None, confidence=(100.0, []),
-):
-    """Patches every delay_check() collaborator except the branching logic
-    under test, so each of its possible outcomes can be exercised in
-    isolation without touching real files, ffmpeg, or audio correlation.
+_SEGMENTS = [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
+
+
+def _patch_pipeline(monkeypatch, verdict=Verdict.CONSTANT, **fields):
+    """Patches every delay_check() collaborator except the printing under
+    test: the analysis "finds" an AnalysisResult with the given verdict, so
+    each outcome can be exercised without real files, ffmpeg or correlation.
     """
     monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv"))
     monkeypatch.setattr(
@@ -46,44 +47,49 @@ def _patch_pipeline(
     async def fake_audio_samples(ref_info, dub_info):
         return "ref_sample.wav", "dub_sample.wav"
 
-    async def fake_segment_delays(ref_sample, dub_sample, max_sec=None):
-        return [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
+    async def fake_measure(ref_sample, dub_sample):
+        return _SEGMENTS, {"ratio": 1.0, "label": None, "scores": {}}
 
     monkeypatch.setattr(cli, "audio_samples", fake_audio_samples)
-    monkeypatch.setattr(cli, "segment_delays", fake_segment_delays)
+    monkeypatch.setattr(cli, "measure", fake_measure)
     monkeypatch.setattr(
-        api, "aggregate_delay",
-        lambda segment_results: (median_delay_ms, correlated_delays or []),
-    )
-    monkeypatch.setattr(api, "analyze_timebase_drift", lambda segment_results: drift)
-    monkeypatch.setattr(
-        api, "detect_progressive_delay", lambda segment_results: progressive
-    )
-    monkeypatch.setattr(
-        api, "calculate_confidence", lambda delays, anchor=None: confidence
+        cli, "evaluate",
+        lambda segments, speed=None: AnalysisResult(segments=segments, verdict=verdict, **fields),
     )
 
 
 class TestDelayCheckOutcomes:
-    """One test per outcome of delay_check()'s branching (see the case
-    table built while designing the timebase-drift feature): only case #3
-    returns a usable delay, the other four all return None but for
-    different, mutually exclusive reasons distinguished here by their
-    printed output.
+    """One test per verdict: only a constant delay returns a usable value;
+    every other verdict returns None, told apart by what it prints.
     """
 
     @pytest.mark.asyncio
-    async def test_case1_drift_with_no_median_returns_none(self, monkeypatch, capsys):
-        _patch_pipeline(monkeypatch, median_delay_ms=None, drift=_DRIFT)
+    async def test_drift_returns_none(self, monkeypatch, capsys):
+        _patch_pipeline(monkeypatch, Verdict.DRIFT, drift=_DRIFT)
 
         result = await cli.delay_check()
 
         assert result is None
-        assert "No constant delay could be estimated" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "TIMEBASE DRIFT DETECTED" in out.upper()
+        assert "plays at a different speed" in out
 
     @pytest.mark.asyncio
-    async def test_progressive_with_no_median_returns_none(self, monkeypatch, capsys):
-        _patch_pipeline(monkeypatch, median_delay_ms=None, progressive=_PROGRESSIVE)
+    async def test_drift_names_the_conversion_and_the_delay_after_it(self, monkeypatch, capsys):
+        drift = dict(_DRIFT, conversion="25 -> 23.976 fps", delay_after_tempo_ms=-40)
+        _patch_pipeline(monkeypatch, Verdict.DRIFT, drift=drift)
+
+        await cli.delay_check()
+
+        out = capsys.readouterr().out
+        assert "25 -> 23.976 fps" in out
+        assert "Then apply a delay of -40 ms" in out
+
+    @pytest.mark.asyncio
+    async def test_progressive_returns_none(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.PROGRESSIVE, median_delay_ms=1000, progressive=_PROGRESSIVE
+        )
 
         result = await cli.delay_check()
 
@@ -91,21 +97,24 @@ class TestDelayCheckOutcomes:
         out = capsys.readouterr().out
         assert "PROGRESSIVE DELAY DETECTED" in out.upper()
         assert "delay jumps at specific points" in out
+        assert "Recommendation: Visually review" not in out
 
     @pytest.mark.asyncio
-    async def test_case2_no_median_no_drift_returns_none(self, monkeypatch, capsys):
-        _patch_pipeline(monkeypatch, median_delay_ms=None, drift=None)
+    async def test_unrelated_returns_none(self, monkeypatch, capsys):
+        _patch_pipeline(monkeypatch, Verdict.UNRELATED)
 
         result = await cli.delay_check()
 
         assert result is None
-        assert "No reliable constant delay found" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "No reliable delay found" in out
+        assert "Windows that correlated: 0/1" in out
 
     @pytest.mark.asyncio
-    async def test_case3_high_confidence_returns_the_delay(self, monkeypatch, capsys):
+    async def test_constant_returns_the_delay(self, monkeypatch, capsys):
         _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=None, confidence=(100.0, []),
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0,
         )
 
         result = await cli.delay_check()
@@ -114,41 +123,10 @@ class TestDelayCheckOutcomes:
         assert "(constant)" in capsys.readouterr().out
 
     @pytest.mark.asyncio
-    async def test_case4_low_confidence_with_drift_returns_none(self, monkeypatch, capsys):
+    async def test_not_constant_returns_none_and_recommends_a_review(self, monkeypatch, capsys):
         _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=_DRIFT, confidence=(40.0, []),
-        )
-
-        result = await cli.delay_check()
-
-        assert result is None
-        out = capsys.readouterr().out
-        assert "not constant" in out
-        assert "TIMEBASE DRIFT DETECTED" in out.upper()
-
-    @pytest.mark.asyncio
-    async def test_low_confidence_with_progressive_returns_none(self, monkeypatch, capsys):
-        _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=None, progressive=_PROGRESSIVE, confidence=(40.0, []),
-        )
-
-        result = await cli.delay_check()
-
-        assert result is None
-        out = capsys.readouterr().out
-        assert "not constant" in out
-        assert "PROGRESSIVE DELAY DETECTED" in out.upper()
-        # drift already checked first -- progressive must not also print the
-        # generic "visually review" recommendation meant for neither case.
-        assert "Recommendation: Visually review" not in out
-
-    @pytest.mark.asyncio
-    async def test_case5_low_confidence_no_drift_returns_none(self, monkeypatch, capsys):
-        _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=None, confidence=(40.0, []),
+            monkeypatch, Verdict.NOT_CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=40.0,
         )
 
         result = await cli.delay_check()
@@ -157,32 +135,14 @@ class TestDelayCheckOutcomes:
         out = capsys.readouterr().out
         assert "not constant" in out
         assert "Recommendation: Visually review" in out
-
-    @pytest.mark.asyncio
-    async def test_case5_mentions_edits_not_global_fps(self, monkeypatch, capsys):
-        # Regression for the outdated "Different FPS" wording: this branch
-        # only runs after analyze_timebase_drift already ruled out global
-        # drift, so the message should point at localized causes instead.
-        _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=None, confidence=(40.0, []),
-        )
-
-        await cli.delay_check()
-
-        out = capsys.readouterr().out
         assert "already ruled out" in out
-        assert "edits/cuts" in out
 
     @pytest.mark.asyncio
-    async def test_out_of_sync_segments_are_listed_before_the_drift_or_recommendation(
-        self, monkeypatch, capsys
-    ):
+    async def test_out_of_sync_segments_are_listed(self, monkeypatch, capsys):
         _patch_pipeline(
-            monkeypatch, median_delay_ms=5000, correlated_delays=[5000],
-            drift=None, confidence=(40.0, [
-                {"segment_index": 3, "delay_found": 9000, "drift_amount": 4000}
-            ]),
+            monkeypatch, Verdict.NOT_CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=40.0,
+            out_of_sync=[{"segment_index": 3, "delay_found": 9000, "drift_amount": 4000}],
         )
 
         await cli.delay_check()

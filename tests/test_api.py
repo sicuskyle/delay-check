@@ -2,7 +2,6 @@ import pytest
 
 from delay_check import api
 from delay_check.api import AnalysisResult, Verdict, evaluate
-from delay_check.config import get_config
 from delay_check.utils import AudioProcessingError
 
 
@@ -11,98 +10,159 @@ _SEGMENTS = [
     {"Delay": 5000, "Score": 90.0, "StartSec": 60.0, "EndSec": 120.0},
 ]
 
+# A 2 h file analyzed with 8 windows: one every 1020 s.
+_STARTS = [i * 1020.0 for i in range(8)]
 
-def _patch_evaluate(monkeypatch, *, median_delay_ms, confidence=(100.0, [])):
-    calls = {"confidence": 0}
 
-    def fake_confidence(delays, anchor=None):
-        calls["confidence"] += 1
-        return confidence
+def _windows(delays, scores=None):
+    scores = scores or [40.0] * len(delays)
+    return [
+        {"StartSec": start, "EndSec": start + 60, "Delay": delay, "Score": score}
+        for start, delay, score in zip(_STARTS, delays, scores)
+    ]
 
-    monkeypatch.setattr(
-        api, "aggregate_delay", lambda segment_results: (median_delay_ms, [])
-    )
-    monkeypatch.setattr(api, "analyze_timebase_drift", lambda segment_results: None)
-    monkeypatch.setattr(api, "detect_progressive_delay", lambda segment_results: None)
-    monkeypatch.setattr(api, "calculate_confidence", fake_confidence)
-    return calls
+
+def _verdict(delays, scores=None, speed=None):
+    return evaluate(_windows(delays, scores), speed)
 
 
 class TestEvaluate:
-    def test_high_confidence_exposes_the_delay(self, monkeypatch):
-        _patch_evaluate(monkeypatch, median_delay_ms=5000, confidence=(100.0, []))
+    def test_constant_exposes_the_delay(self):
+        result = _verdict([120] * 8)
 
-        result = evaluate(_SEGMENTS)
-
-        assert result.is_constant
-        assert result.delay_ms == 5000
-        assert result.segments == _SEGMENTS
-
-    def test_low_confidence_keeps_the_median_but_hides_the_delay(self, monkeypatch):
-        out_of_sync = [{"segment_index": 2, "delay_found": 9000, "drift_amount": 4000}]
-        _patch_evaluate(monkeypatch, median_delay_ms=5000, confidence=(40.0, out_of_sync))
-
-        result = evaluate(_SEGMENTS)
-
-        assert not result.is_constant
-        assert result.delay_ms is None
-        assert result.median_delay_ms == 5000
-        assert result.confidence_percent == 40.0
-        assert result.out_of_sync == out_of_sync
-
-    def test_no_median_skips_the_confidence_step(self, monkeypatch):
-        calls = _patch_evaluate(monkeypatch, median_delay_ms=None)
-
-        result = evaluate(_SEGMENTS)
-
-        assert calls["confidence"] == 0
-        assert result.confidence_percent is None
-        assert not result.is_constant
-        assert result.delay_ms is None
-
-    def test_confidence_threshold_is_inclusive(self):
-        at_threshold = AnalysisResult(
-            segments=[], median_delay_ms=120,
-            confidence_percent=get_config().constant_confidence_percent,
-        )
-        assert at_threshold.delay_ms == 120
-
-
-class TestVerdict:
-    """The precedence both front ends rely on."""
-
-    _DRIFT = {"percent": 4.27}
-    _PROGRESSIVE = {"steps": []}
-
-    def test_trusted_delay_is_constant_even_with_other_findings(self):
-        result = AnalysisResult(
-            segments=[], median_delay_ms=120, confidence_percent=100.0,
-            drift=self._DRIFT, progressive=self._PROGRESSIVE,
-        )
         assert result.verdict is Verdict.CONSTANT
+        assert result.delay_ms == 120
+        assert result.confidence_percent == 100.0
 
-    def test_drift_wins_over_progressive(self):
-        result = AnalysisResult(
-            segments=[], drift=self._DRIFT, progressive=self._PROGRESSIVE,
+    def test_windows_that_measured_nothing_do_not_break_a_constant_delay(self):
+        # Used to come out as progressive: each bad window read as two jumps.
+        delays = [120, 120, -3400, 120, 120, 880, 120, 120]
+        scores = [40, 40, 5, 40, 40, 6, 40, 40]
+
+        result = _verdict(delays, scores)
+
+        assert result.verdict is Verdict.CONSTANT
+        assert result.delay_ms == 120
+        assert result.correlated_delays == [120] * 6
+
+    def test_jitter_within_tolerance_is_constant(self):
+        assert _verdict([120, 160, 80, 120, 150, 90, 120, 130]).verdict is Verdict.CONSTANT
+
+    def test_marks_which_windows_are_reliable(self):
+        segments = _windows(
+            [120, 120, -3400, 120, 120, 120, 120, 120], [40, 40, 5, 40, 40, 40, 40, 40]
         )
-        assert result.verdict is Verdict.DRIFT
 
-    def test_drift_with_an_untrusted_delay(self):
-        result = AnalysisResult(
-            segments=[], median_delay_ms=120, confidence_percent=40.0, drift=self._DRIFT,
-        )
-        assert result.verdict is Verdict.DRIFT
+        evaluate(segments)
 
-    def test_progressive(self):
-        result = AnalysisResult(segments=[], progressive=self._PROGRESSIVE)
+        assert [s["Reliable"] for s in segments] == [True, True, False] + [True] * 5
+
+    def test_low_scores_that_agree_with_each_other_are_reliable(self):
+        # Real dubbed content often scores low: only music and effects match.
+        result = _verdict([700] * 8, [12.0] * 8)
+
+        assert result.verdict is Verdict.CONSTANT
+        assert result.delay_ms == 700
+
+    def test_a_small_jump_is_progressive(self):
+        result = _verdict([120, 120, 120, 120, 320, 320, 320, 320])
+
         assert result.verdict is Verdict.PROGRESSIVE
+        assert [s["jump_ms"] for s in result.progressive["steps"]] == [200]
+        assert result.delay_ms is None
 
-    def test_untrusted_delay_with_no_pattern_is_not_constant(self):
-        result = AnalysisResult(segments=[], median_delay_ms=120, confidence_percent=40.0)
+    def test_several_jumps_are_progressive(self):
+        result = _verdict([0, 0, 300, 300, 600, 600, 900, 900])
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert len(result.progressive["steps"]) == 3
+
+    def test_steady_drift_survives_a_window_that_measured_nothing(self):
+        delays = [round(1.0 * (s + 30)) for s in _STARTS]
+        delays[3] = -2000
+        scores = [40, 40, 40, 5, 40, 40, 40, 40]
+
+        result = _verdict(delays, scores)
+
+        assert result.verdict is Verdict.DRIFT
+        assert result.drift["percent"] == pytest.approx(0.1, rel=0.01)
+
+    def test_one_window_leaving_the_delay_is_not_constant(self):
+        result = _verdict([500, 500, 500, 1800, 500, 500, 500, 500])
+
         assert result.verdict is Verdict.NOT_CONSTANT
+        assert result.median_delay_ms == 500
+        assert [s["segment_index"] for s in result.out_of_sync] == [4]
 
-    def test_nothing_found_is_unrelated(self):
+    def test_a_delay_seen_in_too_few_windows_is_not_constant(self):
+        delays = [500, 500, 500, -9000, 21000, -33000, 4000, 47000]
+        scores = [40, 40, 40, 5, 5, 5, 5, 5]
+
+        assert _verdict(delays, scores).verdict is Verdict.NOT_CONSTANT
+
+    def test_random_delays_are_unrelated(self):
+        result = _verdict([-4000, 2210, 15, -870, 3300, -120, 990, -2500], [8.0] * 8)
+
+        assert result.verdict is Verdict.UNRELATED
+        assert result.median_delay_ms is None
+        assert result.confidence_percent is None
+
+    def test_two_windows_landing_near_each_other_by_chance_are_unrelated(self):
+        # Real case (two different series): it used to come out progressive.
+        delays = [-28121, 47901, 47846, -5932, -10249, -2454, -48469, 26259]
+        scores = [6.22, 12.5, 6.09, 9.89, 4.66, 6.86, 7.9, 6.78]
+
+        assert _verdict(delays, scores).verdict is Verdict.UNRELATED
+
+
+class TestEvaluateWithSpeed:
+    _PAL = 25 / (24000 / 1001)
+
+    def _speed(self):
+        return {"ratio": self._PAL, "label": "25/23.976", "scores": {}}
+
+    def test_a_frame_rate_conversion_is_drift_with_its_name(self):
+        slope = 1 - 1 / self._PAL
+        delays = [round(slope * (s + 30) * 1000) - 10 for s in _STARTS]
+
+        result = _verdict(delays, speed=self._speed())
+
+        assert result.verdict is Verdict.DRIFT
+        assert result.drift["conversion"] == "23.976 -> 25 fps"
+        assert result.drift["delay_after_tempo_ms"] == pytest.approx(-10, abs=1)
+        assert result.delay_ms is None
+
+    def test_conversion_without_enough_windows_still_reports_the_speed(self):
+        delays = [-4000, 2210, 15, -870, 3300, -120, 990, -2500]
+
+        result = _verdict(delays, [5.0] * 8, speed=self._speed())
+
+        assert result.verdict is Verdict.DRIFT
+        assert result.drift["ratio"] == pytest.approx(self._PAL)
+        assert "delay_after_tempo_ms" not in result.drift
+
+    def test_no_conversion_found_classifies_as_usual(self):
+        speed = {"ratio": 1.0, "label": None, "scores": {}}
+
+        assert _verdict([120] * 8, speed=speed).verdict is Verdict.CONSTANT
+
+
+class TestResult:
+    def test_delay_is_only_given_for_a_constant_verdict(self):
+        constant = AnalysisResult(segments=[], verdict=Verdict.CONSTANT, median_delay_ms=120)
+        not_constant = AnalysisResult(
+            segments=[], verdict=Verdict.NOT_CONSTANT, median_delay_ms=120
+        )
+
+        assert constant.delay_ms == 120
+        assert not_constant.delay_ms is None
+
+    def test_default_verdict_is_unrelated(self):
         assert AnalysisResult(segments=[]).verdict is Verdict.UNRELATED
+
+
+async def _no_conversion(ref_sample, dub_sample, should_stop=None):
+    return {"ratio": 1.0, "label": None, "scores": {}}
 
 
 class TestAnalyze:
@@ -114,17 +174,26 @@ class TestAnalyze:
             seen["sample_should_stop"] = should_stop
             return f"{ref_file}.wav", f"{dub_file}.wav"
 
+        async def fake_speed(ref_sample, dub_sample, should_stop=None):
+            seen["speed_should_stop"] = should_stop
+            return {"ratio": 1.0, "label": None, "scores": {}}
+
         async def fake_segment_delays(
-            ref_sample, dub_sample, max_sec=None, on_window=None, should_stop=None
+            ref_sample, dub_sample, max_sec=None, on_window=None, should_stop=None,
+            speed_ratio=1.0,
         ):
             seen["samples"] = (ref_sample, dub_sample)
             seen["on_window"] = on_window
             seen["window_should_stop"] = should_stop
-            return _SEGMENTS
+            seen["speed_ratio"] = speed_ratio
+            return [
+                {"Delay": 5000, "Score": 90.0, "StartSec": i * 60.0, "EndSec": i * 60.0 + 60}
+                for i in range(4)
+            ]
 
         monkeypatch.setattr(api, "get_sample_pair", fake_sample_pair)
+        monkeypatch.setattr(api, "detect_speed_ratio", fake_speed)
         monkeypatch.setattr(api, "segment_delays", fake_segment_delays)
-        _patch_evaluate(monkeypatch, median_delay_ms=5000)
 
         def on_window(index, total, segment):
             pass
@@ -137,9 +206,32 @@ class TestAnalyze:
         assert seen["samples"] == ("ref.wav", "dub.wav")
         assert seen["on_window"] is on_window
         assert seen["sample_should_stop"] is should_stop
+        assert seen["speed_should_stop"] is should_stop
         assert seen["window_should_stop"] is should_stop
+        assert seen["speed_ratio"] == 1.0
         assert result.delay_ms == 5000
+        assert result.speed["label"] is None
         assert (result.ref_sample, result.dub_sample) == ("ref.wav", "dub.wav")
+
+    @pytest.mark.asyncio
+    async def test_a_found_conversion_is_applied_to_the_windows(self, monkeypatch):
+        seen = {}
+
+        async def fake_speed(ref_sample, dub_sample, should_stop=None):
+            return {"ratio": 25 / 24, "label": "25/24", "scores": {}}
+
+        async def fake_segment_delays(ref_sample, dub_sample, speed_ratio=1.0, **kwargs):
+            seen["speed_ratio"] = speed_ratio
+            return list(_SEGMENTS)
+
+        monkeypatch.setattr(api, "get_sample_pair", lambda ref, dub, should_stop=None: (ref, dub))
+        monkeypatch.setattr(api, "detect_speed_ratio", fake_speed)
+        monkeypatch.setattr(api, "segment_delays", fake_segment_delays)
+
+        result = await api.analyze("ref", "dub")
+
+        assert seen["speed_ratio"] == 25 / 24
+        assert result.verdict is Verdict.DRIFT
 
 
 class _KeepCacheOff:
@@ -170,9 +262,12 @@ class TestAnalyzeSampleCleanup:
             api, "get_sample_pair",
             lambda ref, dub, should_stop=None: (ref.get_sample_path(), dub.get_sample_path()),
         )
+        monkeypatch.setattr(api, "detect_speed_ratio", _no_conversion)
         monkeypatch.setattr(api, "segment_delays", fake_segment_delays)
         monkeypatch.setattr(api, "discard_samples", lambda *paths: discarded.extend(paths))
-        monkeypatch.setattr(api, "evaluate", lambda segments: AnalysisResult(segments=segments))
+        monkeypatch.setattr(
+            api, "evaluate", lambda segments, speed=None: AnalysisResult(segments=segments)
+        )
         return discarded
 
     @pytest.mark.asyncio

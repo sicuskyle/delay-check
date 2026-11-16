@@ -1,4 +1,4 @@
-from delay_check.api import AnalysisResult
+from delay_check.api import AnalysisResult, Verdict
 from delay_check.gui.summary import describe, DETECTED, NOT_DETECTED, NOT_CONSTANT
 
 
@@ -39,8 +39,8 @@ class TestDescribe:
 
     def test_constant_delay_is_the_only_ok_outcome(self):
         summary = describe(AnalysisResult(
-            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
-            confidence_percent=100.0,
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0,
         ))
 
         assert summary.ok
@@ -49,22 +49,24 @@ class TestDescribe:
 
     def test_constant_delay_does_not_report_other_findings(self):
         summary = describe(AnalysisResult(
-            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
-            confidence_percent=100.0, progressive=_PROGRESSIVE,
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0, progressive=_PROGRESSIVE,
         ))
 
         assert _tags(summary) == [DETECTED, NOT_DETECTED, NOT_DETECTED]
 
     def test_no_median_with_drift(self):
-        summary = describe(AnalysisResult(segments=_SEGMENTS, drift=_DRIFT))
+        summary = describe(AnalysisResult(segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=_DRIFT))
 
         assert not summary.ok
         assert _tags(summary) == [NOT_DETECTED, DETECTED, NOT_DETECTED]
         assert "4.270% slower" in summary.checks[1].value
-        assert "atempo=1.04465" in _text(summary)
+        assert "atempo=1.044650" in _text(summary)
 
     def test_no_median_with_progressive(self):
-        summary = describe(AnalysisResult(segments=_SEGMENTS, progressive=_PROGRESSIVE))
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.PROGRESSIVE, progressive=_PROGRESSIVE
+        ))
 
         assert not summary.ok
         assert _tags(summary) == [NOT_DETECTED, NOT_DETECTED, DETECTED]
@@ -83,8 +85,8 @@ class TestDescribe:
 
     def test_low_confidence_recommends_review_without_listing_windows(self):
         summary = describe(AnalysisResult(
-            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
-            confidence_percent=40.0,
+            segments=_SEGMENTS, verdict=Verdict.NOT_CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=40.0,
             out_of_sync=[{"segment_index": 3, "delay_found": 9000, "drift_amount": 4000}],
         ))
 
@@ -96,9 +98,16 @@ class TestDescribe:
 
     def test_low_confidence_with_drift_does_not_recommend_visual_review(self):
         summary = describe(AnalysisResult(
-            segments=_SEGMENTS, median_delay_ms=5000, correlated_delays=[5000],
-            confidence_percent=40.0, drift=_DRIFT,
+            segments=_SEGMENTS, verdict=Verdict.DRIFT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=40.0, drift=_DRIFT,
         ))
 
         assert _tags(summary) == [NOT_CONSTANT, DETECTED, NOT_DETECTED]
         assert "Review the audio files visually" not in _text(summary)
+
+    def test_drift_names_the_conversion_and_the_delay_left_after_it(self):
+        drift = dict(_DRIFT, conversion="25 -> 23.976 fps", delay_after_tempo_ms=-40)
+        summary = describe(AnalysisResult(segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=drift))
+
+        assert "(25 -> 23.976 fps)" in summary.checks[1].value
+        assert "Then apply a delay of -40 ms." in _text(summary)

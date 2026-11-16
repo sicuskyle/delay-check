@@ -3,14 +3,27 @@ from delay_check.utils import ms_to_timestamp
 
 
 DRIFT_MIN_R2 = 0.9
-DRIFT_MIN_SLOPE_MS_PER_S = 0.5
 
-# A local rate of change (between two consecutive windows) below this is
-# treated as "flat" -- no real speed difference in that interval. Same
-# order of magnitude as DRIFT_MIN_SLOPE_MS_PER_S since both express "is
-# there a meaningful rate of change here", just at different granularities
-# (whole-file fit vs a single interval).
-STEP_FLAT_RATE_MS_PER_S = 0.5
+# Two windows whose delays differ by no more than this are on the same
+# delay; a bigger difference between neighbours is a jump. Same value as the
+# widest tolerance the confidence score still accepts as in sync.
+DEFAULT_STEP_TOLERANCE_MS = 100
+
+FILM = 24000 / 1001
+
+# label -> how much faster the dub plays than the reference.
+KNOWN_CONVERSIONS = {
+    "23.976 -> 25 fps": 25 / FILM,
+    "25 -> 23.976 fps": FILM / 25,
+    "24 -> 25 fps": 25 / 24,
+    "25 -> 24 fps": 24 / 25,
+    "23.976 -> 24 fps": 24 / FILM,
+    "24 -> 23.976 fps": FILM / 24,
+}
+
+# How close (relative) a measured speed has to be to a known conversion to be
+# named after it. The nearest two (25/23.976 and 25/24) are 0.1 % apart.
+CONVERSION_MATCH = 0.0003
 
 
 def linear_fit(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
@@ -29,8 +42,10 @@ def linear_fit(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
     return slope, intercept, r_squared
 
 
-def _sorted_points(segment_results: list[dict]) -> tuple[list[float], list[float]] | None:
-    if len(segment_results) < 3:
+def _sorted_points(
+    segment_results: list[dict], min_points: int = 3
+) -> tuple[list[float], list[float]] | None:
+    if len(segment_results) < min_points:
         return None
     if not all("StartSec" in s and "EndSec" in s for s in segment_results):
         return None
@@ -41,57 +56,126 @@ def _sorted_points(segment_results: list[dict]) -> tuple[list[float], list[float
     return xs, ys
 
 
-def _local_rates(xs: list[float], ys: list[float]) -> list[float]:
-    """Rate of change (ms/s) between each pair of consecutive windows --
-    the local, interval-by-interval counterpart to linear_fit's single
-    whole-file slope. A genuine constant-rate drift shows a similar rate in
-    every interval; a handful of localized edits (inserted/removed pauses,
-    added/cut scenes) instead show near-zero rates almost everywhere with a
-    few large, isolated jumps -- a pattern the whole-file fit alone cannot
-    tell apart from real drift once it happens to land on a reasonably
-    straight line.
+def name_conversion(ratio: float) -> str | None:
+    for label, known in KNOWN_CONVERSIONS.items():
+        if abs(ratio / known - 1) <= CONVERSION_MATCH:
+            return label
+    return None
+
+
+def drift_from_fit(slope_ms_per_s: float, intercept_ms: float, r_squared: float) -> dict:
+    """Describes a speed difference from the line delay(t) = slope*t + b.
+
+    With the dub playing `ratio` times faster, reference time t is dub time
+    t/ratio + c, so the delay (reference minus dub) grows as
+    t*(1 - 1/ratio) - c: the slope gives the exact ratio, and the delay left
+    once the dub is slowed down by atempo=1/ratio is the intercept scaled
+    by ratio.
     """
-    rates = []
-    for i in range(len(xs) - 1):
-        dt = xs[i + 1] - xs[i]
-        if dt > 0:
-            rates.append((ys[i + 1] - ys[i]) / dt)
-    return rates
+    rate = slope_ms_per_s / 1000.0
+    ratio = 1.0 / (1.0 - rate)
+    return {
+        "slope_ms_per_s": slope_ms_per_s,
+        "r_squared": r_squared,
+        "ratio": ratio,
+        "percent": abs(ratio - 1) * 100.0,
+        "ppm": abs(int(round((ratio - 1) * 1_000_000))),
+        "direction": "FASTER" if ratio > 1 else "SLOWER",
+        "atempo": 1.0 / ratio,
+        "conversion": name_conversion(ratio),
+        "delay_after_tempo_ms": int(round(intercept_ms * ratio)),
+    }
 
 
-def analyze_timebase_drift(segment_results: list[dict]) -> dict | None:
+def analyze_timebase_drift(
+    segment_results: list[dict], tolerance_ms: float = DEFAULT_STEP_TOLERANCE_MS,
+    force: bool = False,
+) -> dict | None:
+    """A steady speed difference: the windows' delays fall on one line, none
+    of them further than tolerance_ms from it, and that line moves by more
+    than tolerance_ms across the file.
+
+    Judging the fit by its residuals in ms (rather than by a rate per
+    second) keeps it independent of how far apart the windows are: evenly
+    spread jumps can fit a line with a high R^2, but each window sits
+    hundreds of ms off it, while real drift stays within measurement noise.
+
+    force=True skips those checks and only describes the line; used once a
+    frame-rate conversion has already been established (see speed.py).
+    """
+    points = _sorted_points(segment_results, min_points=2 if force else 3)
+    if points is None:
+        return None
+    xs, ys = points
+
+    slope, intercept, r_squared = linear_fit(xs, ys)
+
+    if not force:
+        worst_residual = max(abs(y - (intercept + slope * x)) for x, y in zip(xs, ys))
+        if r_squared < DRIFT_MIN_R2 or worst_residual > tolerance_ms:
+            return None
+        if abs(slope) * (xs[-1] - xs[0]) <= tolerance_ms:
+            return None
+        # Drift moves the delay by the same amount in every interval; a
+        # regular staircase (hold, jump, hold, jump) can stay close to a line
+        # overall while its intervals alternate between flat and jumping.
+        for i in range(len(xs) - 1):
+            expected = slope * (xs[i + 1] - xs[i])
+            if abs((ys[i + 1] - ys[i]) - expected) > tolerance_ms:
+                return None
+
+    return drift_from_fit(slope, intercept, r_squared)
+
+
+def detect_progressive_delay(
+    segment_results: list[dict], tolerance_ms: float = DEFAULT_STEP_TOLERANCE_MS,
+) -> dict | None:
+    """A delay that holds for a while and then jumps: neighbouring windows
+    whose delays differ by more than tolerance_ms.
+
+    Needs at least one stretch where the delay holds between neighbouring
+    windows, besides the jumps.
+
+    A single window that leaves the delay while the windows on both sides of
+    it still agree is not a jump (the delay comes back right after); it is
+    listed in "isolated" instead, and when that is all there is, this
+    returns None -- the file is then not constant, but not stepped either.
+    """
     points = _sorted_points(segment_results)
     if points is None:
         return None
     xs, ys = points
 
-    slope, _, r_squared = linear_fit(xs, ys)
+    isolated = [
+        i for i in range(1, len(ys) - 1)
+        if abs(ys[i - 1] - ys[i + 1]) <= tolerance_ms
+        and abs(ys[i] - ys[i - 1]) > tolerance_ms
+        and abs(ys[i] - ys[i + 1]) > tolerance_ms
+    ]
+    kept = [i for i in range(len(ys)) if i not in isolated]
 
-    if r_squared < DRIFT_MIN_R2 or abs(slope) < DRIFT_MIN_SLOPE_MS_PER_S:
+    steps = [
+        {
+            "before_time_sec": xs[a],
+            "after_time_sec": xs[b],
+            "before_delay_ms": ys[a],
+            "after_delay_ms": ys[b],
+            "jump_ms": ys[b] - ys[a],
+        }
+        for a, b in zip(kept, kept[1:])
+        if abs(ys[b] - ys[a]) > tolerance_ms
+    ]
+    # Jumps between stretches where the delay holds. When it moves between
+    # every pair of windows there is no such stretch: that is a delay that
+    # keeps changing (drift that is not steady enough for a line), not
+    # jumps at specific points.
+    if not steps or len(steps) == len(kept) - 1:
         return None
-
-    # A real constant-rate drift should show up as a nonzero rate in every
-    # interval, not just on average -- if any interval is flat while others
-    # move, that heterogeneity means something localized is happening at
-    # specific points rather than a continuous effect across the whole
-    # file, even if the coarse whole-file fit still looks reasonably
-    # linear. See detect_progressive_delay for that pattern instead.
-    local_rates = _local_rates(xs, ys)
-    if any(abs(r) < STEP_FLAT_RATE_MS_PER_S for r in local_rates):
-        return None
-
-    rate = slope / 1000.0
-    percent = rate * 100.0
-    ppm = int(round(rate * 1_000_000))
-    atempo = 1.0 / (1.0 + rate)
 
     return {
-        "slope_ms_per_s": slope,
-        "r_squared": r_squared,
-        "percent": abs(percent),
-        "ppm": abs(ppm),
-        "direction": "FASTER" if slope > 0 else "SLOWER",
-        "atempo": atempo,
+        "steps": steps,
+        "total_jump_ms": sum(s["jump_ms"] for s in steps),
+        "isolated_times_sec": [xs[i] for i in isolated],
     }
 
 
@@ -101,56 +185,15 @@ def print_timebase_drift(drift: dict) -> None:
         f" ### Dubbed is {drift['percent']:.3f}% ({drift['ppm']} ppm) "
         f"{drift['direction']} than reference"
     )
+    if drift.get("conversion"):
+        print(f" ### Matches a frame-rate conversion: {drift['conversion']}")
     print(f" ### Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second")
     print(" ### Recommendation: apply tempo correction, not a fixed offset")
     print(
-        f' ### Suggested: ffmpeg -i dubbed -af "atempo={drift["atempo"]:.5f}" output'
+        f' ### Suggested: ffmpeg -i dubbed -af "atempo={drift["atempo"]:.6f}" output'
     )
-
-
-def detect_progressive_delay(segment_results: list[dict]) -> dict | None:
-    """Detects a "progressive" delay pattern: a handful of localized jumps
-    (typically inserted/removed pauses or added/cut scenes) separated by
-    otherwise-flat stretches, as opposed to analyze_timebase_drift's
-    continuous, evenly-distributed rate of change.
-
-    Requires at least one flat interval AND at least one moving interval --
-    that mix is what distinguishes "a few discrete events" from either a
-    genuinely constant delay (every interval flat) or genuine continuous
-    drift (every interval moving at a similar rate, handled by
-    analyze_timebase_drift). Coarse-only: this identifies which intervals
-    contain a jump and by how much, but not the exact timestamp within
-    that interval -- see PENDING.md for the planned bisection refinement.
-    """
-    points = _sorted_points(segment_results)
-    if points is None:
-        return None
-    xs, ys = points
-
-    local_rates = _local_rates(xs, ys)
-    if len(local_rates) < 2:
-        return None
-
-    flat = [abs(r) < STEP_FLAT_RATE_MS_PER_S for r in local_rates]
-    if not any(flat) or all(flat):
-        return None
-
-    steps = [
-        {
-            "before_time_sec": xs[i],
-            "after_time_sec": xs[i + 1],
-            "before_delay_ms": ys[i],
-            "after_delay_ms": ys[i + 1],
-            "jump_ms": ys[i + 1] - ys[i],
-        }
-        for i, is_flat in enumerate(flat)
-        if not is_flat
-    ]
-
-    return {
-        "steps": steps,
-        "total_jump_ms": sum(s["jump_ms"] for s in steps),
-    }
+    if "delay_after_tempo_ms" in drift:
+        print(f" ### Then apply a delay of {drift['delay_after_tempo_ms']} ms")
 
 
 def print_progressive_delay(progressive: dict) -> None:

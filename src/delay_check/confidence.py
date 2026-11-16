@@ -21,6 +21,24 @@ def _largest_agreement_cluster(delays: list[int], tolerance: int) -> list[int]:
     return max(clusters, key=len)
 
 
+def mark_reliable(segment_results: list[dict], threshold: float, tolerance: int) -> list[bool]:
+    """Which windows measured something real: either their own correlation
+    clears the threshold, or another window independently landed on the same
+    delay (unrelated audio puts each window's peak somewhere random).
+
+    The other windows are no evidence of anything: their delay is whatever
+    the correlation happened to peak on. They are left out of every pattern
+    check, otherwise one of them in an otherwise constant file reads as two
+    jumps.
+    """
+    delays = [s["Delay"] for s in segment_results]
+    return [
+        s["Score"] >= threshold
+        or any(abs(s["Delay"] - other) <= tolerance for j, other in enumerate(delays) if j != i)
+        for i, s in enumerate(segment_results)
+    ]
+
+
 def aggregate_delay(segment_results: list[dict]) -> tuple:
     if not segment_results:
         return None, []

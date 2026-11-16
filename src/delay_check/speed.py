@@ -1,0 +1,102 @@
+"""Finds out whether the dub plays at a different speed than the reference
+because of a frame-rate conversion (23.976 <-> 25, 24 <-> 25), before the
+windows are measured.
+
+A speed difference that large moves the delay by seconds within a single
+60 s window, which smears the correlation peak until the windows can no
+longer be measured at all. Trying each known conversion on a few probe
+windows, with the dub stretched back to the reference's speed, makes the
+right one stand out clearly: on real material it scores around 50 against
+10-15 for the others.
+
+Small differences (24 vs 23.976, 0.1 %) barely affect a single window, so
+they are left to the linear fit over the measured windows (drift.py).
+"""
+import statistics
+from pathlib import Path
+
+from delay_check.commons import AnalysisCancelled, echo, load_spinner
+from delay_check.config import get_config
+from delay_check.fgp import find_offset_fgp
+from delay_check.utils import get_duration, load_audio_sf, ms_to_seconds
+
+
+FILM = 24000 / 1001
+
+# label -> how much faster the dub plays than the reference.
+CANDIDATE_RATIOS = {
+    "25/23.976": 25 / FILM,
+    "23.976/25": FILM / 25,
+    "25/24": 25 / 24,
+    "24/25": 24 / 25,
+}
+
+# Positions (fraction of the file) of the probe windows.
+PROBE_POSITIONS = (0.2, 0.5, 0.8)
+
+# A conversion is only applied when its median probe score beats the
+# unconverted one by this factor. Observed: about 4x for a real conversion;
+# never above 1.3x for an unconverted pair or unrelated audio.
+MIN_SCORE_GAIN = 1.5
+
+
+async def _probe_score(
+    ref_sample: Path, dub_sample: Path, ref_duration_sec: float,
+    dub_duration_sec: float, ratio: float, max_sec: float, should_stop=None,
+) -> float:
+    span_sec = min(ref_duration_sec, dub_duration_sec * ratio)
+    scores = []
+    for position in PROBE_POSITIONS:
+        if should_stop is not None and should_stop():
+            raise AnalysisCancelled("Analysis cancelled")
+        ref_start = max(min(position * span_sec, ref_duration_sec - max_sec), 0.0)
+        dub_start = max(min(ref_start / ratio, dub_duration_sec - max_sec / ratio), 0.0)
+        ref_audio = await load_spinner(load_audio_sf, ref_sample, ref_start, max_sec)
+        dub_audio = await load_spinner(load_audio_sf, dub_sample, dub_start, max_sec / ratio)
+        _, score = await find_offset_fgp(ref_audio, dub_audio, verbose=False, dub_stretch=ratio)
+        scores.append(score)
+    return statistics.median(scores)
+
+
+def choose_ratio(scores: dict[str, float], threshold: float) -> str | None:
+    """Picks the conversion to apply from the median probe score of each
+    candidate ("1" being no conversion), or None to apply none.
+    """
+    unconverted = scores["1"]
+    label, best = max(
+        ((label, score) for label, score in scores.items() if label != "1"),
+        key=lambda item: item[1],
+    )
+    if best >= threshold and best >= unconverted * MIN_SCORE_GAIN:
+        return label
+    return None
+
+
+async def detect_speed_ratio(
+    ref_sample: Path, dub_sample: Path, max_sec: float | None = None, should_stop=None,
+) -> dict:
+    """Returns {"ratio", "label", "scores"}: ratio is 1.0 and label None
+    when no frame-rate conversion was found.
+    """
+    config = get_config()
+    if max_sec is None:
+        max_sec = config.segment_analysis_time_sec
+
+    ref_duration_sec = ms_to_seconds(get_duration(ref_sample))
+    dub_duration_sec = ms_to_seconds(get_duration(dub_sample))
+
+    echo("Checking for a frame-rate conversion (23.976 / 24 / 25 fps)...")
+    scores = {}
+    for label, ratio in {"1": 1.0, **CANDIDATE_RATIOS}.items():
+        scores[label] = await _probe_score(
+            ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
+            ratio, max_sec, should_stop,
+        )
+
+    label = choose_ratio(scores, config.confidence_threshold)
+    if label is None:
+        echo("    No frame-rate conversion found")
+        return {"ratio": 1.0, "label": None, "scores": scores}
+
+    echo(f"    Dub looks converted: {label} (score {scores[label]} vs {scores['1']})")
+    return {"ratio": CANDIDATE_RATIOS[label], "label": label, "scores": scores}

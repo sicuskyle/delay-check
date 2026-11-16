@@ -23,6 +23,8 @@ from delay_check.utils import (
 
 DEFAULT_MANIFEST = Path(__file__).parent / "regression_cases.json"
 DEFAULT_TOLERANCE_MS = 20
+DEFAULT_STEP_TOLERANCE_MS = 40
+DRIFT_PERCENT_REL_TOLERANCE = 0.05
 
 
 def run_case(case: dict) -> tuple[str, str]:
@@ -50,6 +52,27 @@ def run_case(case: dict) -> tuple[str, str]:
         delay = result.median_delay_ms
         if delay is None or abs(delay - expected_delay) > tolerance:
             return "FAIL", f"expected {expected_delay} ms (+/- {tolerance}), got {found}"
+
+    expected_steps = case.get("steps_ms")
+    if expected_steps is not None:
+        found_steps = [round(s["jump_ms"]) for s in result.progressive["steps"]]
+        found += f", steps {found_steps}"
+        tolerance = case.get("step_tolerance_ms", DEFAULT_STEP_TOLERANCE_MS)
+        if len(found_steps) != len(expected_steps) or any(
+            abs(f - e) > tolerance for f, e in zip(found_steps, expected_steps)
+        ):
+            return "FAIL", f"expected steps {expected_steps} (+/- {tolerance}), got {found}"
+
+    expected_percent = case.get("drift_percent")
+    if expected_percent is not None:
+        percent = result.drift["percent"]
+        found += f", drift {percent:.3f}%"
+        if abs(percent - expected_percent) > expected_percent * DRIFT_PERCENT_REL_TOLERANCE:
+            return "FAIL", f"expected drift {expected_percent:.3f}%, got {found}"
+
+    expected_conversion = case.get("conversion")
+    if expected_conversion is not None and result.drift["conversion"] != expected_conversion:
+        return "FAIL", f"expected {expected_conversion}, got {result.drift['conversion']}"
 
     return "PASS", found
 

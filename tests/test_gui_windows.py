@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from delay_check.api import AnalysisResult
+from delay_check.api import AnalysisResult, Verdict
 from delay_check.config import get_config
 from delay_check.gui.windows import (
     WHOLE_COLUMNS, WINDOW_COLUMNS, dub_shift_sec, load_comparison, load_envelope,
@@ -40,6 +40,14 @@ class TestWindowRows:
 
         assert [row[5] for row in window_rows(result)] == ["Yes", "No"]
 
+    def test_correlated_follows_the_reliable_flag_when_evaluated(self):
+        threshold = get_config().confidence_threshold
+        result = AnalysisResult(segments=[
+            _segment(score=threshold - 5, Reliable=True), _segment(score=threshold + 5, Reliable=False),
+        ])
+
+        assert [row[5] for row in window_rows(result)] == ["Yes", "No"]
+
     def test_retried_is_marked_only_when_it_happened(self):
         result = AnalysisResult(segments=[
             _segment(Retried=True), _segment(Retried=False), _segment(),
@@ -59,8 +67,8 @@ class TestWholeAudioRow:
 
     def test_constant_delay_is_shown_with_its_confidence(self):
         result = AnalysisResult(
-            segments=[_segment(), _segment()], median_delay_ms=1666,
-            correlated_delays=[1666, 1666], confidence_percent=100.0,
+            segments=[_segment(), _segment()], verdict=Verdict.CONSTANT,
+            median_delay_ms=1666, correlated_delays=[1666, 1666], confidence_percent=100.0,
         )
 
         assert whole_audio_row(result)[2:] == ["1666 ms", "100.0%", "2/2"]

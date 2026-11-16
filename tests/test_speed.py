@@ -1,0 +1,80 @@
+import numpy as np
+import pytest
+
+from delay_check.confidence import mark_reliable
+from delay_check.fgp import stretch_frames
+from delay_check.speed import CANDIDATE_RATIOS, choose_ratio
+
+
+class TestStretchFrames:
+    def test_factor_one_returns_the_same_matrix(self):
+        features = np.arange(12, dtype=np.float32).reshape(2, 6)
+        assert stretch_frames(features, 1.0) is features
+
+    def test_longer_by_the_factor(self):
+        features = np.zeros((13, 1000), dtype=np.float32)
+        assert stretch_frames(features, 1.25).shape == (13, 1250)
+        assert stretch_frames(features, 0.8).shape == (13, 800)
+
+    def test_linear_ramp_stays_a_ramp_on_the_new_time_scale(self):
+        # Frame i of the original sits at i * factor once stretched.
+        features = np.arange(100, dtype=np.float64)[None, :]
+        stretched = stretch_frames(features, 2.0)
+        assert stretched[0, 50] == pytest.approx(25.0)
+        assert stretched[0, 51] == pytest.approx(25.5)
+
+    def test_undoes_a_speed_up(self):
+        # A dub played 25/24 faster is shorter; stretching it by the same
+        # ratio puts its frames back where the reference has them.
+        ratio = 25 / 24
+        ref = np.sin(np.linspace(0, 40, 2400))[None, :]
+        dub = np.interp(np.arange(0, 2400, ratio), np.arange(2400), ref[0])[None, :]
+        restored = stretch_frames(dub, ratio)
+        n = min(restored.shape[1], ref.shape[1]) - 2
+        assert np.max(np.abs(restored[0, :n] - ref[0, :n])) < 0.01
+
+
+class TestChooseRatio:
+    def _scores(self, unconverted, **others):
+        scores = {"1": unconverted, **{label: 12.0 for label in CANDIDATE_RATIOS}}
+        scores.update({label.replace("_", "/"): score for label, score in others.items()})
+        return scores
+
+    def test_unconverted_pair_applies_nothing(self):
+        # Observed on the in-sync pair: 52 unconverted, 10-15 for the rest.
+        assert choose_ratio(self._scores(52.3), threshold=20) is None
+
+    def test_clear_conversion_is_applied(self):
+        scores = self._scores(12.7)
+        scores["25/23.976"] = 51.9
+        scores["25/24"] = 48.9
+        assert choose_ratio(scores, threshold=20) == "25/23.976"
+
+    def test_unrelated_audio_applies_nothing(self):
+        # Every candidate low: nothing clears the threshold.
+        scores = self._scores(6.3)
+        scores["24/25"] = 11.8
+        assert choose_ratio(scores, threshold=20) is None
+
+    def test_a_small_gain_is_not_enough(self):
+        scores = self._scores(30.0)
+        scores["25/24"] = 40.0
+        assert choose_ratio(scores, threshold=20) is None
+
+
+class TestMarkReliable:
+    def test_high_score_is_reliable_on_its_own(self):
+        segments = [{"Delay": 100, "Score": 50.0}, {"Delay": 9000, "Score": 5.0}]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [True, False]
+
+    def test_low_scores_that_agree_are_reliable(self):
+        segments = [
+            {"Delay": 700, "Score": 12.0}, {"Delay": 712, "Score": 9.0},
+            {"Delay": -3000, "Score": 9.0},
+        ]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [True, True, False]
+
+    def test_near_but_outside_the_tolerance_is_not_agreement(self):
+        # Two different series: two windows 55 ms apart by chance.
+        segments = [{"Delay": 47901, "Score": 12.5}, {"Delay": 47846, "Score": 6.09}]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [False, False]

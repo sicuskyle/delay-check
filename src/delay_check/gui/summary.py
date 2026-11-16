@@ -32,13 +32,20 @@ class Summary:
 
 
 def _drift_lines(drift: dict) -> list[str]:
-    return [
+    lines = [
         f"Timebase drift: dubbed is {drift['percent']:.3f}% ({drift['ppm']} ppm) "
         f"{drift['direction']} than reference.",
+    ]
+    if drift.get("conversion"):
+        lines.append(f"Matches a frame-rate conversion: {drift['conversion']}.")
+    lines += [
         f"Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second.",
         "Apply a tempo correction, not a fixed offset. Suggested: "
-        f'ffmpeg -i dubbed -af "atempo={drift["atempo"]:.5f}" output',
+        f'ffmpeg -i dubbed -af "atempo={drift["atempo"]:.6f}" output',
     ]
+    if "delay_after_tempo_ms" in drift:
+        lines.append(f"Then apply a delay of {drift['delay_after_tempo_ms']} ms.")
+    return lines
 
 
 def _progressive_lines(progressive: dict) -> list[str]:
@@ -54,10 +61,10 @@ def _progressive_lines(progressive: dict) -> list[str]:
 def _drift_check(drift: dict | None) -> Check:
     if drift is None:
         return Check("Timebase drift", NOT_DETECTED)
-    return Check(
-        "Timebase drift", DETECTED,
-        f"{drift['percent']:.3f}% {drift['direction'].lower()} than reference",
-    )
+    value = f"{drift['percent']:.3f}% {drift['direction'].lower()} than reference"
+    if drift.get("conversion"):
+        value += f" ({drift['conversion']})"
+    return Check("Timebase drift", DETECTED, value)
 
 
 def _progressive_check(progressive: dict | None) -> Check:
@@ -118,8 +125,9 @@ def describe(result: AnalysisResult) -> Summary:
     else:
         headline = "The delay is not constant"
         details = [
-            "Review the audio files visually. Global timebase drift is ruled out; "
-            "likely content edits or a frame-rate mismatch in part of the file."
+            "Review the audio files visually. Steady drift and stepped delay are "
+            "ruled out; likely part of the file differs in content, or too few "
+            "windows correlated to confirm a single delay."
         ]
 
     return Summary(

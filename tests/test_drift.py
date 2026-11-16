@@ -2,7 +2,7 @@ import pytest
 
 from delay_check.drift import (
     analyze_timebase_drift, linear_fit, detect_progressive_delay,
-    print_progressive_delay,
+    print_progressive_delay, name_conversion, drift_from_fit, KNOWN_CONVERSIONS,
 )
 
 
@@ -99,6 +99,64 @@ class TestAnalyzeTimebaseDrift:
         ]
         assert analyze_timebase_drift(segment_results) is None
 
+    def test_slow_drift_is_found_however_far_apart_the_windows_are(self):
+        # 0.05 % over windows 17 minutes apart: each interval moves ~510 ms,
+        # which the old per-second rate threshold treated as flat.
+        starts = [i * 1020.0 for i in range(8)]
+        segments = [
+            {"StartSec": s, "EndSec": s + 60, "Delay": round(0.5 * (s + 30)), "Score": 50.0}
+            for s in starts
+        ]
+        drift = analyze_timebase_drift(segments)
+        assert drift is not None
+        assert drift["percent"] == pytest.approx(0.05, rel=0.01)
+
+    def test_regular_staircase_is_not_drift(self):
+        # Close to a line overall (every window within 100 ms of it), but the
+        # intervals alternate between flat and +300 ms.
+        delays = [0, 0, 300, 300, 600, 600, 900, 900]
+        assert analyze_timebase_drift(_segments_with_delays(delays)) is None
+
+    def test_line_that_moves_less_than_the_tolerance_is_not_drift(self):
+        delays = [100, 110, 120, 130, 140, 150, 160, 170]
+        assert analyze_timebase_drift(_segments_with_delays(delays)) is None
+
+    def test_force_describes_any_line(self):
+        delays = [1000, 1500]
+        drift = analyze_timebase_drift(_segments_with_delays(delays), force=True)
+        assert drift is not None
+        assert drift["direction"] == "FASTER"
+
+
+class TestDriftFromFit:
+    def test_exact_ratio_and_atempo_for_a_pal_speedup(self):
+        ratio = 25 / (24000 / 1001)
+        drift = drift_from_fit(1000 * (1 - 1 / ratio), -10.0, 1.0)
+        assert drift["ratio"] == pytest.approx(ratio)
+        assert drift["percent"] == pytest.approx((ratio - 1) * 100)
+        assert drift["atempo"] == pytest.approx(1 / ratio)
+        assert drift["conversion"] == "23.976 -> 25 fps"
+
+    def test_delay_left_after_the_tempo_correction(self):
+        # The dub, sped up by `ratio`, starts 2 s late. Once slowed back by
+        # atempo = 1/ratio that 2 s grows by the same ratio.
+        ratio = 25 / 24
+        drift = drift_from_fit(1000 * (1 - 1 / ratio), -2000.0, 1.0)
+        assert drift["delay_after_tempo_ms"] == round(-2000 * ratio)
+
+
+class TestNameConversion:
+    @pytest.mark.parametrize("label, ratio", KNOWN_CONVERSIONS.items())
+    def test_every_known_conversion_is_named(self, label, ratio):
+        assert name_conversion(ratio) == label
+
+    def test_nearest_neighbours_are_told_apart(self):
+        assert name_conversion(25 / 24) == "24 -> 25 fps"
+        assert name_conversion(25 / (24000 / 1001)) == "23.976 -> 25 fps"
+
+    def test_unknown_speed_has_no_name(self):
+        assert name_conversion(1.02) is None
+
 
 class TestDetectProgressiveDelay:
     def test_real_case_finds_all_five_steps(self):
@@ -146,6 +204,34 @@ class TestDetectProgressiveDelay:
     def test_too_few_segments_returns_none(self):
         delays = [100, 500]
         assert detect_progressive_delay(_segments_with_delays(delays)) is None
+
+    def test_a_jump_smaller_than_half_a_second_is_found(self):
+        # 200 ms between windows 17 minutes apart: under the old ms-per-second
+        # threshold this counted as flat.
+        starts = [i * 1020.0 for i in range(8)]
+        delays = [120, 120, 120, 120, 320, 320, 320, 320]
+        segments = [
+            {"StartSec": s, "EndSec": s + 60, "Delay": d, "Score": 50.0}
+            for s, d in zip(starts, delays)
+        ]
+        progressive = detect_progressive_delay(segments)
+        assert progressive is not None
+        assert [s["jump_ms"] for s in progressive["steps"]] == [200]
+
+    def test_jitter_within_tolerance_is_not_a_jump(self):
+        delays = [120, 180, 90, 140, 120, 200, 110, 150]
+        assert detect_progressive_delay(_segments_with_delays(delays)) is None
+
+    def test_a_single_window_leaving_and_coming_back_is_not_a_jump(self):
+        delays = [500, 500, 500, 1800, 500, 500, 500, 500]
+        assert detect_progressive_delay(_segments_with_delays(delays)) is None
+
+    def test_isolated_window_is_set_aside_around_a_real_jump(self):
+        delays = [500, 500, 1800, 500, 500, 900, 900, 900]
+        progressive = detect_progressive_delay(_segments_with_delays(delays))
+        assert progressive is not None
+        assert [s["jump_ms"] for s in progressive["steps"]] == [400]
+        assert len(progressive["isolated_times_sec"]) == 1
 
 
 class TestPrintProgressiveDelay:

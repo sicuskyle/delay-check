@@ -47,16 +47,20 @@ def _predict_delay_ms(anchors: list[tuple[float, float]], t: float) -> float:
 
 
 def _shifted_starts(seg_st_time: float, predicted_delay_ms: float) -> tuple[float, float]:
-    """Pre-compensates the read start of whichever side is "ahead" by the
-    predicted delay, so find_offset_fgp only has to resolve the residual
-    error in the prediction rather than the full accumulated delay. Sign
-    convention matches find_offset_fgp's own Delay output: positive ->
-    ref leads (ref reads further into itself), negative -> dub leads.
+    """Pre-compensates the dub's read start by the predicted delay, so
+    find_offset_fgp only has to resolve the residual error in the prediction
+    rather than the full accumulated delay. Sign convention matches the
+    reported Delay: positive -> the dub's content comes earlier, so the dub
+    is read that much before the reference.
+
+    The reference stays at the planned time, so each window is measured
+    where it was meant to be; only when the dub would have to start before
+    its beginning is the reference moved forward instead.
     """
-    shift_sec = abs(predicted_delay_ms) / 1000.0
-    if predicted_delay_ms >= 0:
-        return seg_st_time + shift_sec, seg_st_time
-    return seg_st_time, seg_st_time + shift_sec
+    dub_start = seg_st_time - predicted_delay_ms / 1000.0
+    if dub_start >= 0:
+        return seg_st_time, dub_start
+    return seg_st_time - dub_start, 0.0
 
 
 # A naive (unshifted) window whose delay differs from the tracked trend by
@@ -68,23 +72,59 @@ def _shifted_starts(seg_st_time: float, predicted_delay_ms: float) -> tuple[floa
 TRACKING_DEVIATION_FRACTION = 0.2
 
 
+def _clamp_start(start: float, duration_sec: float, length_sec: float) -> float:
+    """Keeps a read of length_sec inside the file. A tracked or speed-scaled
+    read position can otherwise land past the end of the shorter file (it
+    did, with 23.976 vs 25 fps material), and reading there fails outright.
+    """
+    return min(max(start, 0.0), max(duration_sec - length_sec, 0.0))
+
+
+def _window_delay_ms(
+    ref_start: float, dub_start: float, lag_ms: float, max_sec: float, speed_ratio: float
+) -> int:
+    """Delay (ms) at the middle of a window, from where each side was read
+    and the residual lag the correlation found there.
+
+    The correlation lag is on the reference's time scale (the dub is
+    stretched by speed_ratio first), so a reference instant h seconds into
+    the window matches the dub (h - lag) / speed_ratio seconds into its own
+    read. With speed_ratio 1 this is just (ref_start - dub_start) + lag.
+    """
+    half = max_sec / 2
+    lag_sec = lag_ms / 1000.0
+    ref_time = ref_start + half
+    dub_time = dub_start + (half - lag_sec) / speed_ratio
+    return int(round((ref_time - dub_time) * 1000))
+
+
 async def _correlate_window(
-    ref_sample: Path, dub_sample: Path, ref_start: float, dub_start: float, max_sec
+    ref_sample: Path, dub_sample: Path, ref_start: float, dub_start: float, max_sec,
+    speed_ratio: float = 1.0,
 ) -> tuple:
     ref_audio = await load_spinner(
         load_audio_sf, ref_sample, ref_start, max_sec, message="Ref audio"
     )
     dub_audio = await load_spinner(
-        load_audio_sf, dub_sample, dub_start, max_sec, message="Dub audio"
+        load_audio_sf, dub_sample, dub_start, max_sec / speed_ratio, message="Dub audio"
     )
-    return await find_offset_fgp(ref_audio, dub_audio, verbose=False)
+    return await find_offset_fgp(
+        ref_audio, dub_audio, verbose=False, dub_stretch=speed_ratio
+    )
 
 
 async def segment_delays(
-    ref_sample: Path, dub_sample: Path, max_sec=None, on_window=None, should_stop=None
+    ref_sample: Path, dub_sample: Path, max_sec=None, on_window=None, should_stop=None,
+    speed_ratio: float = 1.0,
 ) -> list[dict]:
     """should_stop, when given, is polled before each window; returning True
     ends the analysis with AnalysisCancelled.
+
+    speed_ratio is how much faster the dub plays than the reference (see
+    speed.detect_speed_ratio). Each window then reads the dub where that
+    speed puts the reference's content and stretches it back before
+    correlating; every reported Delay is still the full delay at the
+    middle of the window, in reference time.
     """
     if max_sec is None:
         max_sec = config.segment_analysis_time_sec
@@ -101,9 +141,10 @@ async def segment_delays(
 
     try:
         echo('Identifying the audio with the shortest duration...')
-        ref_duration_ms = get_duration(ref_sample)
-        dub_duration_ms = get_duration(dub_sample)
-        max_duration_sec = ms_to_seconds(min(ref_duration_ms, dub_duration_ms))
+        ref_duration_sec = ms_to_seconds(get_duration(ref_sample))
+        dub_duration_sec = ms_to_seconds(get_duration(dub_sample))
+        # The dub's length expressed in reference time.
+        max_duration_sec = min(ref_duration_sec, dub_duration_sec * speed_ratio)
     except AudioProcessingError as e:
         logging.error(f"Error getting audio duration: {e}")
         echo(f"\n[ERROR] Failed to get audio duration: {e}")
@@ -122,37 +163,54 @@ async def segment_delays(
             seg_start_ts = ms_to_timestamp(sec_to_ms(seg_st_time))
             print_subt(f" Analyzing Window #{segment} | Start Time: {seg_start_ts}", 50)
 
-            delay_ms, corr_score = await _correlate_window(
-                ref_sample, dub_sample, seg_st_time, seg_st_time, max_sec
-            )
+            async def measure(predicted_delay_ms: float) -> tuple[int, float, float]:
+                ref_start, dub_start = _shifted_starts(seg_st_time, predicted_delay_ms)
+                ref_start = _clamp_start(ref_start, ref_duration_sec, max_sec)
+                dub_start = _clamp_start(dub_start, dub_duration_sec, max_sec / speed_ratio)
+                lag_ms, score = await _correlate_window(
+                    ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio
+                )
+                delay = _window_delay_ms(ref_start, dub_start, lag_ms, max_sec, speed_ratio)
+                return delay, score, ref_start
+
+            # The speed difference alone moves the delay by a known amount; the
+            # tracking only has to follow what is left once that is removed.
+            def speed_delay_ms(time_sec: float) -> float:
+                return time_sec * (1 - 1 / speed_ratio) * 1000
+
+            delay_ms, corr_score, ref_start = await measure(speed_delay_ms(seg_st_time))
 
             retried = False
             if anchors:
-                predicted_delay_ms = _predict_delay_ms(anchors, seg_st_time)
-                if abs(delay_ms - predicted_delay_ms) > deviation_cap_ms:
+                middle = ref_start + max_sec / 2
+                expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
+                if abs(delay_ms - expected_ms) > deviation_cap_ms:
                     echo(
                         f"    Naive delay ({delay_ms} ms) diverges from tracked "
-                        f"trend ({predicted_delay_ms:.0f} ms)\n"
+                        f"trend ({expected_ms:.0f} ms)\n"
                         f"    -- retrying with pre-shifted read"
                     )
-                    ref_start, dub_start = _shifted_starts(seg_st_time, predicted_delay_ms)
-                    residual_ms, retry_score = await _correlate_window(
-                        ref_sample, dub_sample, ref_start, dub_start, max_sec
+                    predicted_ms = (
+                        speed_delay_ms(seg_st_time) + _predict_delay_ms(anchors, seg_st_time)
                     )
-                    delay_ms = int(round(predicted_delay_ms)) + residual_ms
-                    corr_score = retry_score
+                    delay_ms, corr_score, ref_start = await measure(predicted_ms)
                     retried = True
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
             if corr_score >= confidence_threshold:
-                anchors.append((seg_st_time, float(delay_ms)))
+                # Anchors hold the delay left over after the speed difference,
+                # at the window's middle, where it was measured.
+                middle = ref_start + max_sec / 2
+                anchors.append((middle, float(delay_ms) - speed_delay_ms(middle)))
 
+            # Where the reference was actually read: the delay was measured
+            # there, which can differ from the planned time near either end.
             segment_results.append({
-                "Start": ms_to_timestamp(sec_to_ms(seg_st_time)),
-                "End": ms_to_timestamp(sec_to_ms(seg_st_time + max_sec)),
-                "StartSec": float(seg_st_time),
-                "EndSec": float(seg_st_time + max_sec),
+                "Start": ms_to_timestamp(sec_to_ms(ref_start)),
+                "End": ms_to_timestamp(sec_to_ms(ref_start + max_sec)),
+                "StartSec": float(ref_start),
+                "EndSec": float(ref_start + max_sec),
                 "Delay": delay_ms,
                 "Score": corr_score,
                 "Retried": retried,

@@ -65,9 +65,31 @@ def _parabolic_interpolate(y_minus1: float, y0: float, y_plus1: float) -> float:
     return delta
 
 
+def stretch_frames(features: np.ndarray, factor: float) -> np.ndarray:
+    """Resamples a (rows, frames) feature matrix along time by `factor` with
+    linear interpolation: factor > 1 makes it longer. Used to bring a dub
+    that plays at a different speed onto the reference's time scale before
+    correlating, so a speed mismatch no longer smears the correlation peak.
+    """
+    n = features.shape[1]
+    if factor == 1.0 or n < 2:
+        return features
+    n_new = max(int(round(n * factor)), 1)
+    positions = np.arange(n_new) / factor
+    lo = np.clip(np.floor(positions).astype(int), 0, n - 1)
+    hi = np.minimum(lo + 1, n - 1)
+    frac = (positions - lo).astype(features.dtype)
+    return features[:, lo] * (1 - frac) + features[:, hi] * frac
+
+
 async def find_offset_fgp(
-    reference: np.ndarray, dubbed: np.ndarray, sr=None, n_fft=None, verbose=True
+    reference: np.ndarray, dubbed: np.ndarray, sr=None, n_fft=None, verbose=True,
+    dub_stretch: float = 1.0,
 ) -> tuple:
+    """Returns (lag_ms, score). With dub_stretch != 1 the dub's features are
+    stretched by that factor first (see stretch_frames), and the lag is
+    measured on the reference's time scale.
+    """
     if sr is None:
         sr = config.sample_rate
     if n_fft is None:
@@ -79,6 +101,7 @@ async def find_offset_fgp(
         print("Computing audio fingerprints (MFCC)...")
     sig1 = await load_spinner(compute_fingerprint, reference, sr, n_fft)
     sig2 = await load_spinner(compute_fingerprint, dubbed, sr, n_fft)
+    sig2 = stretch_frames(sig2, dub_stretch)
 
     n_mfcc = sig1.shape[0]
 

@@ -12,8 +12,7 @@ from delay_check.utils import (
     check_file, get_sample_pair, discard_samples, clear_cache, format_size,
     FileValidationError, AudioProcessingError
 )
-from delay_check.windowing import segment_delays
-from delay_check.api import evaluate, Verdict
+from delay_check.api import evaluate, measure, Verdict
 from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
@@ -91,44 +90,43 @@ async def delay_check():
         ref_sample_path, dub_sample_path = await audio_samples(ref_file_info, dub_file_info)
 
         try:
-            segment_results = await segment_delays(ref_sample_path, dub_sample_path)
+            segment_results, speed = await measure(ref_sample_path, dub_sample_path)
         finally:
             if not config.keep_cache:
                 discard_samples(ref_sample_path, dub_sample_path)
 
-        result = evaluate(segment_results)
+        result = evaluate(segment_results, speed)
         verdict = result.verdict
         median_delay_ms = result.median_delay_ms
+        reliable = f"{len(result.correlated_delays)}/{len(segment_results)}"
 
-        if median_delay_ms is None:
-            if verdict is Verdict.DRIFT:
-                _report_drift(result.drift)
-                print(
-                    "\n No constant delay could be estimated: "
-                    "\n the delay changes linearly over time."
-                )
-            elif verdict is Verdict.PROGRESSIVE:
-                _report_progressive(result.progressive)
-                print(
-                    "\n No constant delay could be estimated: "
-                    "\n the delay jumps at specific points rather than "
-                    "staying constant or drifting smoothly."
-                )
-            else:
-                print_subt("Warning: No confidence found in the correlation", 55, center=True)
-                print(
-                    "\n Case: No reliable constant delay found between these audio files.\n"
-                    " Possible causes:\n"
-                    "  1. The audio files are not related content\n"
-                    "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
-                    "    Unrated, etc.) with added/removed/reordered scenes or different music"
-                )
+        if verdict is Verdict.DRIFT:
+            _report_drift(result.drift)
+            print("\n No constant delay: the dub plays at a different speed.")
+            return None
+
+        if verdict is Verdict.PROGRESSIVE:
+            _report_progressive(result.progressive)
+            print(
+                "\n No constant delay: the delay jumps at specific points rather "
+                "than staying constant or drifting smoothly."
+            )
+            return None
+
+        if verdict is Verdict.UNRELATED:
+            print_subt("Warning: No confidence found in the correlation", 55, center=True)
+            print(
+                f"\n Windows that correlated: {reliable}\n"
+                "\n Case: No reliable delay found between these audio files.\n"
+                " Possible causes:\n"
+                "  1. The audio files are not related content\n"
+                "  2. Different cuts/versions (Director's Cut, Extended, Theatrical,\n"
+                "    Unrated, etc.) with added/removed/reordered scenes or different music"
+            )
             return None
 
         print_subt("### Delay Results ###", 55, center=True)
-        print(
-            f" ### Correlated windows: {len(result.correlated_delays)}/{len(segment_results)}"
-        )
+        print(f" ### Correlated windows: {reliable}")
         print(
             f" ### Estimated Delay: ({median_delay_ms} ms) "
             f"| ({ms_to_seconds(median_delay_ms)} Seconds)"
@@ -156,19 +154,13 @@ async def delay_check():
                 delay = segment.get('delay_found')
                 drift_amount = segment.get('drift_amount')
                 print(f"    #{idx:<5} | {delay:>6}ms | {drift_amount:>6} ms")
-        if verdict is Verdict.DRIFT:
-            _report_drift(result.drift)
-        elif verdict is Verdict.PROGRESSIVE:
-            _report_progressive(result.progressive)
-        else:
-            print("\nRecommendation: Visually review the audio files")
-            print(
-                "\nPossible causes (global timebase drift already ruled out):\n"
-                "  1. Content edits/cuts affecting only part of the file\n"
-                "     (added/removed/reordered scenes)\n"
-                "  2. A frame-rate mismatch localized to part of the file,\n"
-                "     not a constant rate across the whole file"
-            )
+        print("\nRecommendation: Visually review the audio files")
+        print(
+            "\nPossible causes (steady drift and stepped delay already ruled out):\n"
+            "  1. Part of the file differs in content (a replaced or re-edited\n"
+            "     scene, different music)\n"
+            "  2. Too few windows correlated to confirm a single delay"
+        )
         return None
 
     except (FileValidationError, AudioProcessingError) as e:
