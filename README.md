@@ -4,10 +4,12 @@ Tool to calculate the time offset (delay) between two audio files, ideal for syn
 
 ## Features
 
-    - **Precise delay detection**: Uses audio fingerprints (MFCC) and multi-channel cross-correlation with overlap normalization and sub-frame interpolation
-- **Multi-window validation**: Analyzes delay consistency over time across evenly spaced windows
-- **Trend tracking**: Predicts the expected delay from confirmed windows and retries divergent windows with a pre-shifted read
-- **Timebase drift detection**: Detects linear delay drift (speed mismatch) and suggests an `atempo` correction instead of a fixed offset
+- **Precise delay detection**: Uses audio fingerprints (MFCC) and multi-channel cross-correlation with overlap normalization and sub-frame interpolation
+- **One verdict, with what to do**: constant delay, timebase drift, progressive (stepped) delay, not constant, or unrelated content
+- **Frame-rate conversion detection**: Recognizes 23.976/24/25 fps conversions, names them and gives the exact `atempo` plus the delay left after it
+- **Multi-window validation**: Analyzes delay consistency over time across evenly spaced windows, ignoring windows that measured nothing
+- **Trend tracking and wide search**: Follows the delay from window to window and searches up to 4 minutes around windows that do not fit, so recaps or removed intros are still found
+- **Intro and ending check**: Points out when the first or last window does not match (a dubbed opening song, other credits)
 - **Multi-format support**: Works with audio and video files
 - **Track selection**: Interactive handling of multiple audio tracks
 - **Flexible configuration**: All parameters adjustable via JSON
@@ -98,7 +100,7 @@ delay-check-gui
 python -m delay_check.gui
 ```
 
-Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the same button cancels it; closing the window cancels it too. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below.
+Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the same button cancels it; closing the window cancels it too. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below (including the frame-rate conversion and a note when the intro or the ending does not match).
 
 After an analysis, **Details...** opens a separate window. At the top, the **Whole audio** section has its own one-row list (span, constant delay, confidence and correlated windows) and compares the two complete files; below it is the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried), and selecting one compares just that window. Either way the waveforms appear in the same place at the bottom, reference above dubbed. **Compare as is** shows them as they are in the files and **Compare with measured delay** shifts the dubbed audio by the delay: the window's own for a window, the constant delay for the whole audio (not offered when no constant delay was found). Scroll to zoom and drag to move; both waveforms move together.
 
@@ -130,7 +132,7 @@ The `config.json` file inside the package allows you to customize all program pa
 - **`application.keep_cache`**: Keep extracted audio samples in the temp directory between runs (`true` by default)
 - **`application.segment_analysis_time_sec`**: Duration of each analysis window in seconds (60 by default)
 - **`application.confidence_threshold`**: Minimum correlation score for a window to count as individually correlated (20 by default)
-- **`application.drift_tolerance_ms`**: Delay-drift thresholds used by the confidence calculation
+- **`application.drift_tolerance_ms`**: Delay tolerances in ms. `excellent` (25) is how close two windows must be to agree; `poor` (100) is the most a window can differ and still count as in sync, and above it neighbouring windows count as a jump. All four tiers set the confidence penalties
 - **`audio_processing.sample_rate`**: Sampling frequency for processing (44100 Hz by default)
 - **`audio_processing.mfcc.n_mfcc`**: Number of MFCC coefficients for audio fingerprinting (13 by default)
 - **`confidence_scoring.base_confidence`**: Initial confidence score before comparing windows (20 by default)
@@ -143,7 +145,7 @@ The `config.json` file inside the package allows you to customize all program pa
 
 ## Regression corpus
 
-`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`, plus an optional expected delay). Run it before and after changing thresholds or the correlation:
+`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`). A case can also give the expected delay (`delay_ms`, `tolerance_ms`), the size of each jump (`steps_ms`), the drift (`drift_percent`, `conversion`) and which edges should not match (`unmatched_edges`). Run it before and after changing thresholds or the correlation:
 
 ```bash
 cp tools/regression_cases.example.json tools/regression_cases.json   # then edit it
@@ -152,61 +154,105 @@ python tools/regression.py
 
 It needs the real media, so it is not part of the test suite or CI, and `tools/regression_cases.json` is not versioned.
 
+### Synthetic cases
+
+`tools/make_synthetic.py` builds cases whose answer is known by construction from one real reference/dubbed pair that is already in sync. Only the dubbed side is edited with FFmpeg, so each case keeps the real difficulty of comparing two different languages:
+
+- constant offsets (+350, -1250, +4000 ms)
+- frame-rate conversions (23.976 -> 25, 24 -> 25, 25 -> 23.976, 23.976 -> 24)
+- jumps (one of 200 ms, one of 1000 ms, several mixed)
+- intros and endings: a 5 s logo, a 75 s recap, a replaced opening, an opening cut by 20 s, a 90 s opening removed, replaced end credits
+- unrelated audio
+
+```bash
+python tools/make_synthetic.py --ref ref.eac3 --dub dub.eac3 --out synthetic/ \
+    --base-delay-ms -10 --unrelated other.eac3 --foreign other.eac3
+python tools/regression.py synthetic/synthetic_cases.json
+```
+
+`--base-delay-ms` is the delay the untouched pair already has, `--unrelated` adds files from other titles as unrelated cases, and `--foreign` is the audio used for logos, recaps and replaced openings.
+
 ## How it works
 
-### Phase 1: Window analysis
-1. Determines the shorter duration of the two extracted audio samples.
-2. Places 8 evenly spaced windows from 0 to the end of that shared duration by default (first window always starts at 0, last window ends at the file end).
-3. Loads 60 seconds per window by default (configurable via `segment_analysis_time_sec`).
-4. Computes MFCC fingerprints and applies multi-channel cross-correlation to each window (per-coefficient z-score, overlap normalization, parabolic sub-frame peak refinement).
-5. Tracks the delay trend from windows that cleared `confidence_threshold`. If a naive (unshifted) result diverges from the predicted trend by more than 20% of the window's length (`TRACKING_DEVIATION_FRACTION`, typical of the correlation overlap-capacity limit), the window is retried with a pre-shifted read and only the residual is resolved.
-6. Reports the delay and correlation score for every window.
+### Phase 0: Frame-rate conversion check
+A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower, which moves the delay by seconds inside a single 60 s window and blurs the correlation until nothing can be measured. Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`. Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
 
-### Phase 2: Delay consistency and confidence
-1. Selects windows whose correlation score meets `confidence_threshold`.
-2. Requires at least **two** of those correlated windows to agree with each other within `drift_tolerance.excellent` (25 ms by default); a single high-score window alone is never trusted, since with a permissive per-window threshold one window can score high by coincidence on unrelated audio.
-3. Uses the median delay of that agreeing cluster as the estimated delay.
-4. If there is no corroborated high-score agreement, falls back to a strict-majority consensus cluster over **all** window delays (regardless of individual scores) -- many independent windows tightly agreeing is itself strong evidence, and is also the common path for real dubbed content where only shared music/effects correlate per window.
-5. Compares all window delays against the estimated delay.
-6. Starts at `base_confidence` and distributes the remaining score across the analyzed windows, applying drift penalties.
+### Phase 1: Window analysis
+1. Places 8 evenly spaced windows of 60 seconds across the shared duration (configurable via `segments_to_analyze` and `segment_analysis_time_sec`). The first window starts at 0 and the last ends at the end of the file.
+2. Reads the dub where the speed found in Phase 0 puts the reference's content, and stretches it back before correlating.
+3. Computes MFCC fingerprints and correlates them (per-coefficient z-score, overlap normalization, parabolic sub-frame peak refinement). Every delay is reported at the middle of its window, in reference time.
+4. Follows the delay trend from the windows that cleared `confidence_threshold`. A window that does not correlate, or leaves the trend by more than 20% of the window's length, is measured again with a **wide search**: up to 240 s of dub on each side of where it should be, counting only positions where the whole reference window lies inside the dub. The better of the two reads is kept. This is what finds recaps or removed openings, which move everything after them by more than the ~50 s a single window can see.
+5. Keeps every read inside the files.
+
+### Phase 2: Verdict
+1. **Reliable windows**: a window counts when its score clears `confidence_threshold`, or when another window landed on the same delay (within 25 ms). Unrelated audio puts each window's peak somewhere random, so windows that are neither are left out of everything below.
+2. **Drift** if a frame-rate conversion was found in Phase 0. The delays are fitted to a line for the exact speed, `atempo` and the delay left after it.
+3. **Unrelated** if fewer than 3 windows are reliable.
+4. **Constant** if all reliable windows are within 100 ms of their median, they are at least half of the windows, and the confidence score reaches `constant_confidence_percent`.
+5. **Drift** (small, no conversion) if the reliable windows lie on a line, each one within 100 ms of it, the line moves by more than 100 ms across the file, and every interval moves by what the slope predicts.
+6. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
+7. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
+
+Thresholds are in milliseconds, not milliseconds per second, so the verdict does not depend on how long the file is or how far apart the windows are.
 
 ## Interpreting results
 
+### Verdicts
+
+| Verdict | What it means | What to do |
+|---|---|---|
+| `constant` | One delay holds for the whole file | Apply that delay |
+| `drift` | The dub plays at a different speed | Apply the suggested `atempo`, then the delay left after it |
+| `progressive` | The delay jumps at specific points | Fix each jump: insert silence for a positive jump, cut for a negative one |
+| `not_constant` | A delay exists, but part of the file leaves it | Review the listed windows by hand |
+| `unrelated` | No delay could be established | The files are not the same content, or are very different cuts |
+
 ### Correlation score
-- **Above `confidence_threshold`** (20 by default, configurable in `config.json`): Good correlation for that window -- but a single such window is not enough on its own. At least two correlated windows must agree within the excellent drift tolerance before their median is accepted.
-- **Below `confidence_threshold`**, or without corroborated agreement: The tool falls back to cross-window consensus -- if a strict majority of windows still agree tightly on the same delay, that consensus is used instead. Real dubbed content (different dialogue, shared music/effects) often scores well below 100% per window even for a correct match, since only part of each window's audio actually correlates.
-- **No agreement found**: the tool reports that no reliable constant delay could be estimated. Possible causes: unrelated content, or different cuts/versions (Director's Cut, Extended, Theatrical, Unrated, etc.) with added/removed/reordered scenes or different music.
+- **Above `confidence_threshold`** (20 by default): good correlation for that window.
+- **Below it**: the window still counts if another window found the same delay. Real dubbed content (different dialogue, shared music and effects) often scores well below 100% per window even when the match is correct.
 
 ### Confidence level
-- The default base score is 20 points.
-- The remaining 80 points are distributed across 8 windows, giving each window a maximum of 10 points.
-- Each window receives a multiplier based on its delay drift: `1.0`, `0.95`, `0.85`, `0.70`, or `0.0`.
-- A perfect result scores 100%: `20 + (8 * 10)`.
-- **>= 95%**: Constant and reliable delay
-- **< 95%**: Variable delay, possible sync issue
-
-### Time drift
-- **<= 25ms**: Excellent consistency
-- **26-50ms**: Good consistency
-- **51-75ms**: Acceptable consistency
-- **76-100ms**: Poor consistency
-- **> 100ms**: Out of sync (possible VFR or editing)
+- Computed over the reliable windows only, against their median delay.
+- Starts at 20 points; the other 80 are shared among the windows, each multiplied by `1.0`, `0.95`, `0.85`, `0.70` or `0.0` depending on how far it is from the median (25 / 50 / 75 / 100 ms / more).
+- **>= 95%** is needed for a constant delay.
 
 ### Timebase drift
-When the delay between windows changes **linearly** over time (a strong straight-line fit, R >= 0.9, slope >= 0.5 ms/s), the tool reports a timebase drift instead of a constant offset:
+When the dub plays at a different speed, the tool reports it instead of a delay:
 
 ```
-### Timebase drift ###
- ### Dubbed is 0.153% (1530 ppm) FASTER than reference
- ### Delay slope: +1.526 ms per second
+### Timebase drift Detected ###
+ ### Dubbed is 4.271% (42709 ppm) FASTER than reference
+ ### Matches a frame-rate conversion: 23.976 -> 25 fps
+ ### Delay slope: +40.960 ms per second
  ### Recommendation: apply tempo correction, not a fixed offset
- ### Suggested: ffmpeg -i dubbed -af "atempo=0.99848" output
+ ### Suggested: ffmpeg -i dubbed -af "atempo=0.959040" output
+ ### Then apply a delay of -19 ms
 ```
 
-- **Sign convention**: positive growing delay = dubbed content appears earlier over time = dubbed is **faster**; negative trend = dubbed is **slower**.
-- **Units**: `%` (percent of speed difference) and `ppm` (parts per million; 1% = 10,000 ppm).
-- **Fix**: a single delay cannot correct this -- the dubbed track needs a tempo/resample adjustment (the suggested `atempo` value brings the dubbed rate back in line with the reference).
-- The block is printed when a linear drift is detected: either after the confidence level when confidence is below 95% (replacing the generic "visually review" recommendation), or when no constant delay could be estimated at all (in place of the generic no-confidence warning).
+- **Sign convention**: a growing positive delay means the dubbed content comes earlier over time, so the dubbed is **faster**; a falling one means it is **slower**.
+- **Units**: `%` of speed difference and `ppm` (parts per million; 1% = 10,000 ppm).
+- **Conversion**: named when the speed is within 0.03% of 23.976 -> 25, 25 -> 23.976, 24 -> 25, 25 -> 24, 23.976 -> 24 or 24 -> 23.976 fps.
+- **Fix**: a single delay cannot correct this. Slow down or speed up the dub with the suggested `atempo`, then apply the delay given after it.
+
+### Intros and endings
+Intros and endings are where the two tracks most often differ. How each case comes out:
+
+| Case | Verdict |
+|---|---|
+| Same intro on both | `constant` |
+| Extra content at the start of one (logo, recap), any length up to ~4 min | `constant`, with that delay |
+| Intro of the same length but different content (dubbed opening song) | `constant`, plus a note that the intro does not match |
+| Intro shorter, longer or removed on one side | `progressive`, with the jump between the first and second windows |
+| The same at the end (other credits, a preview of the next episode) | As above, for the last window |
+
+When the first or last window measures nothing while the one next to it does, the tool adds:
+
+```
+ Note: the first window (00:00:00.000 - 00:01:00.000) does not match: the intro likely differs between the files.
+ The result above does not cover it; check the intro by hand.
+```
+
+The jump in a shortened or removed intro is only bracketed between two windows, minutes apart; its exact position has to be found by hand.
 
 ## Troubleshooting
 
@@ -220,20 +266,18 @@ Install FFmpeg and add it to your system PATH.
 - Significant differences in equalization or volume
 - The files are not related
 
-### No reliable constant delay found
+### Unrelated, but the files are the same title
 **Possible causes:**
-- The audio files are not related content
-- Different cuts/versions (Director's Cut, Extended, Theatrical, Unrated, etc.) with added/removed/reordered scenes or different music
-- Only one window cleared the threshold and no corroborating window agreed with it (a single high-score window is discarded as a possible coincidence)
+- Different cuts/versions (Director's Cut, Extended, Theatrical, Unrated, etc.) with scenes added, removed or reordered by more than ~4 minutes
+- Different music across the whole file
+- Too few windows correlate: dialogue-only content shares little sound between languages
 
-### Low confidence level (< 95%)
+### Not constant
 **Possible causes:**
-- **Timebase drift**: One track runs slightly faster/slower (see Timebase drift above)
-- **No corroborated agreement**: Fewer than two correlated windows agreed within the excellent tolerance, so the delay came from the consensus fallback
-- **VFR (Variable Frame Rate)**: The video has a variable frame rate
-- **Different versions**: The files come from different sources
-- **Edits**: One of the files has been edited or cut
-- **Sampling issues**: Different original sample rates
+- A scene replaced or re-edited in one file
+- Music that differs in part of the file
+- A delay seen in less than half of the windows
+- **VFR (Variable Frame Rate)**: the speed difference is not steady
 
 ## Development
 
@@ -245,22 +289,23 @@ delay-check/
 │   └── delay_check/
 │       ├── __init__.py      # Version and metadata
 │       ├── __main__.py      # Entry point as a module
-│       ├── cli.py           # CLI, arguments and main flow
+│       ├── api.py           # Runs the pipeline and decides the verdict
+│       ├── cli.py           # CLI, arguments and output
 │       ├── config.py        # Configuration management
 │       ├── commons.py       # General utilities
-│       ├── utils.py         # Audio-specific utilities
+│       ├── confidence.py    # Reliable windows and confidence score
+│       ├── drift.py         # Drift, frame-rate conversions and jumps
 │       ├── fgp.py           # Fingerprinting and correlation
 │       ├── fileinfo.py      # Multimedia file information
+│       ├── speed.py         # Frame-rate conversion check (Phase 0)
+│       ├── utils.py         # Audio-specific utilities
+│       ├── windowing.py     # Window analysis, tracking and wide search
+│       ├── gui/             # Optional PySide6 interface
 │       └── config.json      # Default configuration
-├── tests/
-│   ├── __init__.py
-│   ├── conftest.py
-│   ├── helpers.py
-│   ├── test_cli.py
-│   ├── test_config.py
-│   ├── test_fgp.py
-│   ├── test_fileinfo.py
-│   └── test_utils.py
+├── tests/                   # pytest suite
+├── tools/
+│   ├── make_synthetic.py    # Builds cases with a known answer
+│   └── regression.py        # Checks real or synthetic cases
 ├── pyproject.toml
 ├── LICENSE
 └── README.md
