@@ -110,9 +110,18 @@ def _isolated_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _differing_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} does not match at this delay: "
+        "the content likely differs there (a replaced scene, other credits). Check it by hand."
+        for stretch in result.differing
+    ]
+
+
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
-    summary.details += _isolated_lines(result) + _edge_lines(result)
+    summary.details += _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
     return summary
 
 

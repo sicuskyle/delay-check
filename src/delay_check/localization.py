@@ -77,6 +77,14 @@ SILENCE_CONTRAST_DB = 15.0
 # A point whose span is wider than this (s) is reported as approximate.
 MAX_EXACT_SPAN_SEC = 1.0
 
+# Sweep for content that differs (see differing_stretches): how far (s) to
+# either side of the delay each probe searches, how far (ms) from the delay
+# its peak has to land to count as other content, and how many such probes
+# in a row make a stretch worth pointing out.
+SWEEP_SEARCH_SEC = 5.0
+SWEEP_OFF_MS = 500
+SWEEP_MIN_PROBES = 2
+
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
     """duration_sec of audio from start_sec, padded with silence where it
@@ -172,18 +180,82 @@ async def edge_matches(files: _Files, edge: str, delay_ms: float) -> tuple[bool,
     covers only part of the window at the edge: the rest still matches.
     Silence on both sides counts as a match: there is nothing to tell.
     """
-    first = max(0.0, delay_ms / 1000)
-    last = min(files.ref_sec, files.dub_sec + delay_ms / 1000)
+    first, last = _common_span(files, delay_ms)
     start = first if edge == "start" else last - PROBE_SEC
     span = (start, start + PROBE_SEC)
     if last - first < PROBE_SEC:
         return True, span
-    ref_db = _levels(files.ref_audio(start, PROBE_SEC), files.hop)
-    dub_db = _levels(files.dub_audio(start - delay_ms / 1000, PROBE_SEC), files.hop)
-    if np.median(ref_db) < SILENT_DBFS and np.median(dub_db) < SILENT_DBFS:
+    if _both_silent(files, start, delay_ms):
         return True, span
     side = await _probe(files, start + PROBE_SEC / 2, delay_ms, delay_ms)
     return side is not None, span
+
+
+def _both_silent(files: _Files, ref_start: float, delay_ms: float) -> bool:
+    """Whether PROBE_SEC of the reference from ref_start, and the dub where
+    delay_ms puts it, are both mostly silence: there is nothing to compare.
+    """
+    ref_db = _levels(files.ref_audio(ref_start, PROBE_SEC), files.hop)
+    dub_db = _levels(files.dub_audio(ref_start - delay_ms / 1000, PROBE_SEC), files.hop)
+    return bool(np.median(ref_db) < SILENT_DBFS and np.median(dub_db) < SILENT_DBFS)
+
+
+def _common_span(files: _Files, delay_ms: float) -> tuple[float, float]:
+    """The stretch of the reference that, at delay_ms, both files have."""
+    return max(0.0, delay_ms / 1000), min(files.ref_sec, files.dub_sec + delay_ms / 1000)
+
+
+async def _peak_off_ms(files: _Files, ref_start: float, delay_ms: float) -> float:
+    """How far (ms) from delay_ms the correlation of PROBE_SEC of the
+    reference from ref_start peaks, searching SWEEP_SEARCH_SEC to either
+    side, whatever its score.
+    """
+    dub_start = ref_start - delay_ms / 1000 - SWEEP_SEARCH_SEC
+    lag_ms, _ = await find_offset_fgp(
+        files.ref_audio(ref_start, PROBE_SEC),
+        files.dub_audio(dub_start, PROBE_SEC + 2 * SWEEP_SEARCH_SEC),
+        verbose=False, min_overlap_fraction=0.9,
+    )
+    return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0) - delay_ms
+
+
+async def differing_stretches(
+    files: _Files, delay_ms: float, should_stop=None,
+) -> list[tuple[float, float]]:
+    """Stretches of the reference whose content the dub does not have at
+    delay_ms, as (start_sec, end_sec): a replaced scene, other credits.
+
+    The windows only sample the file, and one still matches when part of it
+    differs. This probes all of it, PROBE_SEC at a time. A probe that does
+    not reach the confidence threshold says nothing by itself: only dialogue
+    (two languages) does not either. What tells them apart is where its
+    correlation peaks: with only dialogue, still near the delay (the music
+    and effects underneath are shared; seen within about 300 ms, like the
+    syllable misalignment of an isolated window); with other content,
+    anywhere. SWEEP_MIN_PROBES in a row peaking further than SWEEP_OFF_MS
+    away make a stretch. Silence on both sides breaks a stretch.
+    """
+    first, last = _common_span(files, delay_ms)
+    stretches = []
+    run_start = None
+    start = first
+    while start + PROBE_SEC <= last + 1e-6:
+        if should_stop is not None and should_stop():
+            raise AnalysisCancelled("Analysis cancelled")
+        differs = (
+            not _both_silent(files, start, delay_ms)
+            and abs(await _peak_off_ms(files, start, delay_ms)) > SWEEP_OFF_MS
+        )
+        if differs and run_start is None:
+            run_start = start
+        elif not differs and run_start is not None:
+            if start - run_start >= SWEEP_MIN_PROBES * PROBE_SEC - 1e-6:
+                stretches.append((run_start, start))
+            run_start = None
+        start += PROBE_SEC
+    if run_start is not None and start - run_start >= SWEEP_MIN_PROBES * PROBE_SEC - 1e-6:
+        stretches.append((run_start, start))
+    return stretches
 
 
 def _normalized_frames(audio: np.ndarray, sr: int, stretch: float = 1.0) -> np.ndarray:

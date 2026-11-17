@@ -11,6 +11,7 @@ Tool to calculate the time offset (delay) between two audio files, ideal for syn
 - **Trend tracking and wide search**: Follows the delay from window to window and searches up to 4 minutes around windows that do not fit, so recaps or removed intros are still found
 - **Jump localization**: For a stepped delay, gives the start delay and, for each jump, how much to insert or cut and where, located by alignment rather than by looking for silence
 - **Intro and ending check**: Points out when the intro or the ending does not match (a dubbed opening song, other credits), even when it covers only part of the window at the edge
+- **Content check**: With a constant delay, points out stretches in the middle whose content differs (a replaced scene, other credits)
 - **Odd windows pointed out**: A single window slightly off (a stretch with only dialogue) is reported for review instead of breaking a constant delay
 - **Symmetric**: Swapping reference and dubbed gives the mirrored answer
 - **Multi-format support**: Works with audio and video files
@@ -149,7 +150,7 @@ The `config.json` file inside the package allows you to customize all program pa
 
 ## Regression corpus
 
-`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`). A case can also give the expected delay (`delay_ms`, `tolerance_ms`), the size of each jump (`steps_ms`) and where it is in the dub (`step_positions_dub_sec`, which must fall inside the reported span), the drift (`drift_percent`, `conversion`) and which edges should not match (`unmatched_edges`). Run it before and after changing thresholds or the correlation:
+`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`). A case can also give the expected delay (`delay_ms`, `tolerance_ms`), the size of each jump (`steps_ms`) and where it is in the dub (`step_positions_dub_sec`, which must fall inside the reported span), the drift (`drift_percent`, `conversion`) and which edges should not match (`unmatched_edges`) and how many stretches should differ in content (`differing`). Run it before and after changing thresholds or the correlation:
 
 ```bash
 cp tools/regression_cases.example.json tools/regression_cases.json   # then edit it
@@ -283,7 +284,16 @@ When the first or last window measures nothing while the one next to it does, th
 
 A window over different credits shorter than itself can still match on the rest. So when the edge window does measure, the outermost 20 s both files have content in are also probed at that window's delay; if they do not match (and are not silent on both sides), the same note is given for those 20 s. This is not done on top of a frame-rate conversion.
 
-Different content that does not reach the edge (other credits followed by a scene both files share) is not pointed out: a minute that does not match in the middle of the file looks just like a stretch with only dialogue, which on real pairs runs up to two minutes.
+### Content that differs in the middle
+With a constant delay, the whole file is also swept with 20 s probes at that delay, so a replaced scene or other credits followed by content both files share are pointed out too:
+
+```
+ Note: 00:50:00.000 - 00:50:40.000 does not match at this delay: the content likely differs
+ there (a replaced scene, other credits). The delay above does not cover it;
+ check that part by hand.
+```
+
+A probe's score alone cannot tell other content from a stretch with only dialogue, which in two languages does not match either (on real pairs, for up to two minutes). Where its correlation peaks can: with only dialogue, the music and effects underneath are shared and the peak stays within about 300 ms of the delay; with other content, it lands seconds away. Two probes in a row (40 s) peaking more than 500 ms away make a stretch; silence on both sides breaks it. The stretch given is where the probes are sure; the content that differs can reach up to 20 s further on either side. On a 108 min film the sweep adds about 15 s.
 
 A shortened or removed intro is located like any other jump (see Phase 3).
 

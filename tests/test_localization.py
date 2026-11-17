@@ -3,8 +3,8 @@ import pytest
 import soundfile as sf
 
 from delay_check.localization import (
-    _Files, _read, _with_silence, edge_matches, locate_step, locate_steps, switch_scores,
-    switch_span, uninformative_span,
+    _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
+    locate_steps, switch_scores, switch_span, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -246,3 +246,48 @@ class TestEdgeMatches:
         matches, _ = await edge_matches(files, "end", 0.0)
 
         assert matches
+
+
+class TestDifferingStretches:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @pytest.mark.asyncio
+    async def test_same_content_has_none(self, tmp_path):
+        programme = _programme(180.0)
+        files = self._files(tmp_path, programme, programme)
+
+        assert await differing_stretches(files, 0.0) == []
+
+    @pytest.mark.asyncio
+    async def test_replaced_minute_in_the_middle(self, tmp_path):
+        # 60 s replaced from 60 s on, with the same content on both sides of
+        # it: the windows at the edges would still match.
+        programme = _programme(180.0)
+        dub = np.r_[programme[: 60 * SR], _programme(60.0, seed=9), programme[120 * SR:]]
+        files = self._files(tmp_path, programme, dub)
+
+        stretches = await differing_stretches(files, 0.0)
+
+        assert len(stretches) == 1
+        start, end = stretches[0]
+        assert 55.0 <= start <= 65.0 and 115.0 <= end <= 125.0
+
+    @pytest.mark.asyncio
+    async def test_a_single_probe_is_not_enough(self, tmp_path):
+        programme = _programme(180.0)
+        dub = np.r_[programme[: 60 * SR], _programme(20.0, seed=9), programme[80 * SR:]]
+        files = self._files(tmp_path, programme, dub)
+
+        assert await differing_stretches(files, 0.0) == []
+
+    @pytest.mark.asyncio
+    async def test_should_stop_cancels(self, tmp_path):
+        programme = _programme(60.0)
+        files = self._files(tmp_path, programme, programme)
+
+        with pytest.raises(AnalysisCancelled):
+            await differing_stretches(files, 0.0, should_stop=lambda: True)

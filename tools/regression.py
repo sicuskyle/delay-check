@@ -106,6 +106,15 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_edges is not None and edges != expected_edges:
         return "FAIL", f"expected unmatched edges {expected_edges}, got {found}"
 
+    # Likewise for stretches whose content differs (constant verdict only).
+    if result.differing:
+        found += ", differing " + ", ".join(
+            f"{s['start_sec']:.0f}-{s['end_sec']:.0f}s" for s in result.differing
+        )
+    expected_differing = case.get("differing")
+    if expected_differing is not None and len(result.differing) != expected_differing:
+        return "FAIL", f"expected {expected_differing} differing stretch(es), got {found}"
+
     return "PASS", found
 
 

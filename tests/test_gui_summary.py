@@ -142,6 +142,16 @@ class TestDescribe:
         assert summary.ok
         assert "The intro does not match (00:00:00.000 - 00:01:00.000)" in _text(summary)
 
+    def test_content_that_differs_is_pointed_out(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0,
+            differing=[{"start_sec": 3000.0, "end_sec": 3060.0}],
+        ))
+
+        assert summary.ok
+        assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in _text(summary)
+
     def test_drift_names_the_conversion_and_the_delay_left_after_it(self):
         drift = dict(_DRIFT, conversion="25 -> 23.976 fps", delay_after_tempo_ms=-40)
         summary = describe(AnalysisResult(segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=drift))

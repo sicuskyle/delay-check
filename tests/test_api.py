@@ -339,6 +339,49 @@ class TestRun:
 
         monkeypatch.setattr(api, "edge_matches", edges_match)
 
+        async def nothing_differs(files, delay_ms, should_stop=None):
+            return []
+
+        monkeypatch.setattr(api, "differing_stretches", nothing_differs)
+
+    @pytest.mark.asyncio
+    async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(
+        self, monkeypatch
+    ):
+        constant = [dict(s, Delay=120) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+
+        async def ending_differs(files, edge, delay_ms):
+            return edge == "start", (7130.0, 7150.0)
+
+        async def two_stretches(files, delay_ms, should_stop=None):
+            return [(3000.0, 3060.0), (7100.0, 7150.0)]
+
+        monkeypatch.setattr(api, "edge_matches", ending_differs)
+        monkeypatch.setattr(api, "differing_stretches", two_stretches)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.differing == [{"start_sec": 3000.0, "end_sec": 3060.0}]
+
+    @pytest.mark.asyncio
+    async def test_only_a_constant_delay_is_checked_for_content_that_differs(
+        self, monkeypatch
+    ):
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
+            return progressive["steps"]
+
+        async def unexpected(*args, **kwargs):
+            raise AssertionError("should not be called")
+
+        self._patch(monkeypatch, self._STEPPED, fake_locate)
+        monkeypatch.setattr(api, "differing_stretches", unexpected)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert result.differing == []
+
     @pytest.mark.asyncio
     async def test_an_ending_that_differs_inside_a_matching_window_is_noted(
         self, monkeypatch

@@ -101,6 +101,13 @@ UNMATCHED_EDGES = {
     "outro_replaced_40s": ["end"],
 }
 
+# How many stretches in the middle a constant case should point out as
+# differing in content; 0 for every other constant case. A replaced intro or
+# ending is already covered by its edge note.
+DIFFERING = {
+    "outro_replaced_60s": 1,
+}
+
 
 def build_filter(edits: list[tuple], tempo: float | None) -> str:
     """One filter graph: the dub is cut into pieces at each edit point and
@@ -227,6 +234,7 @@ def main() -> int:
         "verdict": "constant",
         "delay_ms": args.base_delay_ms,
         "tolerance_ms": 25,
+        "differing": 0,
         "both_ways": True,
     }]
 
@@ -247,6 +255,8 @@ def main() -> int:
         case.update(expected_for(verdict, edits, args.base_delay_ms))
         if name in UNMATCHED_EDGES:
             case["unmatched_edges"] = UNMATCHED_EDGES[name]
+        if verdict == "constant":
+            case["differing"] = DIFFERING.get(name, 0)
         if tempo is not None:
             case["drift_percent"] = abs(tempo - 1) * 100
             case["conversion"] = CONVERSIONS[name]

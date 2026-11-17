@@ -177,6 +177,19 @@ def _report_unmatched_edges(result) -> None:
         )
 
 
+def _report_differing(result) -> None:
+    for stretch in result.differing:
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+        )
+        print(
+            f"\n Note: {span} does not match at this delay: the content likely differs\n"
+            " there (a replaced scene, other credits). The delay above does not cover it;\n"
+            " check that part by hand."
+        )
+
+
 async def delay_check():
     try:
         ref_file, dub_file = initargs()
@@ -202,6 +215,7 @@ async def delay_check():
         delay = _report_result(result, dub_file_info)
         _report_isolated_windows(result)
         _report_unmatched_edges(result)
+        _report_differing(result)
         return delay
 
     except (FileValidationError, AudioProcessingError) as e:

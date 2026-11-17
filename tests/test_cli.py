@@ -113,6 +113,22 @@ class TestDelayCheckOutcomes:
         assert "likely differs" in out
 
     @pytest.mark.asyncio
+    async def test_constant_with_content_that_differs_still_returns_the_delay(
+        self, monkeypatch, capsys
+    ):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=-10,
+            correlated_delays=[-10] * 7, confidence_percent=100.0,
+            differing=[{"start_sec": 3000.0, "end_sec": 3060.0}],
+        )
+
+        result = await cli.delay_check()
+
+        assert result == -10
+        out = capsys.readouterr().out
+        assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in out
+
+    @pytest.mark.asyncio
     async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=11,

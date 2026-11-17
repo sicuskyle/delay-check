@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
+from delay_check.commons import echo
 from delay_check.config import get_config
 from delay_check.confidence import (
     _largest_agreement_cluster, calculate_confidence, mark_reliable
@@ -14,7 +15,7 @@ from delay_check.drift import (
     KNOWN_CONVERSIONS, analyze_timebase_drift, detect_progressive_delay, drift_from_fit,
 )
 from delay_check.fileinfo import FileInfo
-from delay_check.localization import _Files, edge_matches, locate_steps
+from delay_check.localization import _Files, differing_stretches, edge_matches, locate_steps
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
 from delay_check.windowing import segment_delays
@@ -67,6 +68,10 @@ class AnalysisResult:
     # With a constant verdict, single windows that left the delay slightly
     # while their neighbours agreed (see ISOLATED_MAX_MS): worth a look.
     isolated_windows: list[dict] = field(default_factory=list)
+    # With a constant verdict, stretches whose content the dub does not have
+    # at that delay (a replaced scene, other credits), as {"start_sec",
+    # "end_sec"} in the reference; see localization.differing_stretches.
+    differing: list[dict] = field(default_factory=list)
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -297,6 +302,20 @@ async def _check_edge_probes(ref_sample, dub_sample, result: AnalysisResult) -> 
     result.unmatched_edges.sort(key=lambda edge: edge["edge"] != "start")
 
 
+async def _check_differing(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
+    """Fills result.differing for a constant delay, leaving out what an
+    intro or ending note already covers."""
+    if result.verdict is not Verdict.CONSTANT:
+        return
+    echo("Checking the whole file for content that differs...")
+    files = _Files(ref_sample, dub_sample)
+    noted = [(edge["start_sec"], edge["end_sec"]) for edge in result.unmatched_edges]
+    for start, end in await differing_stretches(files, result.median_delay_ms, should_stop):
+        if any(start < noted_end and noted_start < end for noted_start, noted_end in noted):
+            continue
+        result.differing.append({"start_sec": start, "end_sec": end})
+
+
 async def measure(
     ref_sample: Path,
     dub_sample: Path,
@@ -342,8 +361,9 @@ async def run(
             logging.error(f"Could not locate the jumps: {e}")
     try:
         await _check_edge_probes(ref_sample, dub_sample, result)
+        await _check_differing(ref_sample, dub_sample, result, should_stop)
     except AudioProcessingError as e:
-        logging.error(f"Could not check the intro and ending: {e}")
+        logging.error(f"Could not check the intro, the ending or the content: {e}")
     return result
 
 
