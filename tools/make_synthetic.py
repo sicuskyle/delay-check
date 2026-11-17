@@ -44,6 +44,11 @@ CASES = [
     ("drift_24_to_25", "drift", [], 25 / 24),
     ("drift_25_to_23976", "drift", [], (24000 / 1001) / 25),
     ("drift_23976_to_24", "drift", [], 24 / (24000 / 1001)),
+    # A PAL dub that also has 1 s of silence added at 25 min (dub time,
+    # after the speed change): the speed and the jump at once.
+    ("drift_and_jump", "drift", [(1500, 1000)], 25 / (24000 / 1001)),
+    # The other way: a slowed-down dub with 1 s cut out of it.
+    ("drift_slower_and_cut", "drift", [(1500, -1000)], (24000 / 1001) / 25),
 ]
 
 # What the analysis should name each speed change (see drift.KNOWN_CONVERSIONS).
@@ -52,6 +57,8 @@ CONVERSIONS = {
     "drift_24_to_25": "24 -> 25 fps",
     "drift_25_to_23976": "25 -> 23.976 fps",
     "drift_23976_to_24": "23.976 -> 24 fps",
+    "drift_and_jump": "23.976 -> 25 fps",
+    "drift_slower_and_cut": "25 -> 23.976 fps",
 }
 
 CASES += [
@@ -165,7 +172,8 @@ def expected_for(verdict: str, edits, base_delay_ms: int) -> dict:
     if verdict == "constant":
         expected["delay_ms"] = base_delay_ms - sum(by_time.values())
         expected["tolerance_ms"] = 25
-    elif verdict == "progressive":
+    elif verdict == "progressive" or (verdict == "drift" and by_time):
+        # A drift with edits also has jumps, measured on top of the speed.
         expected["steps_ms"] = [-ms for t, ms in sorted(by_time.items()) if t > 0 and ms]
         expected["start_delay_ms"] = base_delay_ms - by_time.get(0, 0)
         # Where each jump is in the edited dub: its time in the original dub,
@@ -213,6 +221,7 @@ def main() -> int:
         "verdict": "constant",
         "delay_ms": args.base_delay_ms,
         "tolerance_ms": 25,
+        "both_ways": True,
     }]
 
     for name, verdict, edits, tempo in CASES:
@@ -226,6 +235,8 @@ def main() -> int:
             "name": f"synthetic: {name}",
             "reference": args.ref.as_posix(),
             "dubbed": out_file.as_posix(),
+            # Swapping reference and dubbed must give the mirrored answer.
+            "both_ways": True,
         }
         case.update(expected_for(verdict, edits, args.base_delay_ms))
         if name in UNMATCHED_EDGES:
@@ -233,6 +244,13 @@ def main() -> int:
         if tempo is not None:
             case["drift_percent"] = abs(tempo - 1) * 100
             case["conversion"] = CONVERSIONS[name]
+            if "steps_ms" in case:
+                # Jumps on top of a speed change are reported for the dub once
+                # its tempo is corrected, which stretches them by the same
+                # ratio, and only between windows (not located).
+                case["steps_ms"] = [round(step * tempo) for step in case["steps_ms"]]
+                case.pop("step_positions_dub_sec", None)
+                case.pop("start_delay_ms", None)
         cases.append(case)
 
     for other in args.unrelated:
@@ -241,6 +259,7 @@ def main() -> int:
             "reference": args.ref.as_posix(),
             "dubbed": other.as_posix(),
             "verdict": "unrelated",
+            "both_ways": True,
         })
 
     manifest = args.out / "synthetic_cases.json"

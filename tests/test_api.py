@@ -195,6 +195,36 @@ class TestEvaluateWithSpeed:
         assert result.drift["ratio"] == pytest.approx(self._PAL)
         assert "delay_after_tempo_ms" not in result.drift
 
+    def test_picks_the_neighbour_conversion_that_fits(self):
+        # The probes picked 25/24, but the dub is 25/23.976: 0.1% apart, they
+        # probe almost alike. Only the right one leaves a flat rest.
+        slope = 1 - 1 / self._PAL
+        delays = [round(slope * (s + 30) * 1000) for s in _STARTS]
+        speed = {"ratio": 25 / 24, "label": "25/24", "scores": {}}
+
+        result = _verdict(delays, speed=speed)
+
+        assert result.drift["conversion"] == "23.976 -> 25 fps"
+        assert result.progressive is None
+
+    def test_an_edit_on_top_of_the_conversion_is_reported_as_a_jump(self):
+        # 1 s of silence added to the sped-up dub halfway through.
+        slope = 1 - 1 / self._PAL
+        delays = [
+            round(slope * (s + 30) * 1000) - 10 - (1000 if s > 3500 else 0) for s in _STARTS
+        ]
+
+        result = _verdict(delays, speed=self._speed())
+
+        assert result.verdict is Verdict.DRIFT
+        # The line is the conversion's own, not bent by the jump.
+        assert result.drift["ratio"] == pytest.approx(self._PAL)
+        assert result.drift["conversion"] == "23.976 -> 25 fps"
+        assert result.drift["delay_after_tempo_ms"] == pytest.approx(-10, abs=1)
+        # Sized for the dub once slowed back: 1000 ms becomes 1043 ms.
+        [step] = result.progressive["steps"]
+        assert step["jump_ms"] == pytest.approx(-1000 * self._PAL, abs=1)
+
     def test_no_conversion_found_classifies_as_usual(self):
         speed = {"ratio": 1.0, "label": None, "scores": {}}
 

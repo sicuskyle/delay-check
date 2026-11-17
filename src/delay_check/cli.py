@@ -14,7 +14,7 @@ from delay_check.utils import (
 )
 from delay_check.api import run, Verdict
 from delay_check.confidence import print_confidence_strategy
-from delay_check.drift import print_timebase_drift, print_progressive_delay
+from delay_check.drift import describe_step, print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
 
 
@@ -81,6 +81,12 @@ def _report_result(result, dub_file_info: FileInfo):
 
     if verdict is Verdict.DRIFT:
         _report_drift(result.drift)
+        if result.progressive is not None:
+            # Edits on top of the speed difference.
+            print(" ### After the tempo correction and that delay, the delay still jumps")
+            print(" ### (sizes are for the corrected dub; times in the reference):")
+            for i, step in enumerate(result.progressive["steps"], start=1):
+                print(f"    #{i}: {describe_step(step)}")
         print("\n No constant delay: the dub plays at a different speed.")
         return None
 

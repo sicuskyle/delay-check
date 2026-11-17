@@ -5,7 +5,7 @@ import pytest
 from delay_check import windowing
 from delay_check.commons import AnalysisCancelled
 from delay_check.windowing import (
-    segments_times, _predict_delay_ms, _shifted_starts, _clamp_start,
+    segments_times, window_count, _predict_delay_ms, _shifted_starts, _clamp_start,
     _window_delay_ms,
     segment_delays,
 )
@@ -84,6 +84,18 @@ class TestShiftedStarts:
         assert dub_start == 0.0
 
 
+class TestWindowCount:
+    def test_short_file_gets_the_minimum(self):
+        assert window_count(1200.0, 60.0, minimum=8, spacing_sec=300) == 8
+
+    def test_long_file_gets_one_window_per_spacing(self):
+        # 108 min: 6460 s of span / 300 s -> 22 gaps, 23 windows.
+        assert window_count(6520.0, 60.0, minimum=8, spacing_sec=300) == 23
+
+    def test_spacing_zero_keeps_the_minimum(self):
+        assert window_count(6520.0, 60.0, minimum=8, spacing_sec=0) == 8
+
+
 class TestClampStart:
     def test_inside_the_file_is_kept(self):
         assert _clamp_start(100.0, 3000.0, 60.0) == 100.0
@@ -125,6 +137,7 @@ class TestWindowDelayMs:
 
 class _FakeConfig:
     segments_to_analyze = 3
+    window_spacing_sec = 0
     confidence_threshold = 20.0
 
 
@@ -162,19 +175,16 @@ class TestSegmentDelaysTracking:
         monkeypatch.setattr(windowing, "config", _FakeConfig())
         monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
         scripted = _ScriptedCorrelate([
-            (99999, 5.0),    # window1 naive -- did not correlate
+            (99999, 5.0),    # window1 naive -- did not correlate, no trend yet
             (-30000, 60.0),  # window1 wide search -> anchor at -30 s
-            (-140, 85.0),    # window2 naive: far from the -30 s trend
-            (15000, 70.0),   # window2 wide search
-            (-150, 80.0),    # window3 naive: far from the trend too
-            (60000, 70.0),   # window3 wide search
+            (-30000, 85.0),  # window2 naive: on the trend
+            (-30000, 80.0),  # window3 naive: on the trend
         ])
         monkeypatch.setattr(windowing, "_correlate_window", scripted)
 
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
 
-        wide = windowing.WIDE_SEARCH_SEC
-        assert scripted.margins == [0.0, wide, 0.0, wide, 0.0, wide]
+        assert scripted.margins == [0.0, windowing.WIDE_SEARCH_SEC, 0.0, 0.0]
         # Wide read starts at 0 (clamped); delay = 5 s - (5 s - lag) = lag.
         assert results[0]["Delay"] == -30000
         assert results[0]["Score"] == 60.0
@@ -230,13 +240,37 @@ class TestSegmentDelaysTracking:
         assert [s["Delay"] for s in results] == [-100, -140, -150]
 
     @pytest.mark.asyncio
-    async def test_naive_result_diverging_triggers_a_wide_search(self, monkeypatch):
+    async def test_diverging_window_is_first_read_where_the_trend_puts_it(self, monkeypatch):
+        # Content that repeats can outscore the right match in a wide
+        # search; a read where the trend says it is cannot be fooled by that.
         monkeypatch.setattr(windowing, "config", _FakeConfig())
         monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
         # max_sec=10 -> deviation_cap_ms = 10*1000*0.2 = 2000
         scripted = _ScriptedCorrelate([
+            (-100, 90.0),  # window1 naive -> anchor
+            (3000, 10.0),  # window2 naive: |3000 - (-100)| = 3100 > 2000 -> retry
+            (350, 40.0),   # window2 read on the trend: matches -> no wide search
+            (-140, 85.0),  # window3 naive
+        ])
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
+        assert scripted.margins == [0.0, 0.0, 0.0, 0.0]
+        # The dub is read 0.1 s later, where the -100 ms trend puts it.
+        assert scripted.calls[2] == (45.0, 45.1)
+        # Delay = predicted (-100) + residual (350) = 250.
+        assert results[1]["Delay"] == 250
+        assert results[1]["Score"] == 40.0
+
+    @pytest.mark.asyncio
+    async def test_wide_search_when_the_trend_read_fails(self, monkeypatch):
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(windowing, "get_duration", lambda path: 100_000)
+        scripted = _ScriptedCorrelate([
             (-100, 90.0),     # window1 naive -> anchor
-            (3000, 10.0),     # window2 naive: |3000 - (-100)| = 3100 > 2000 -> retry
+            (3000, 10.0),     # window2 naive: diverges
+            (7000, 8.0),      # window2 read on the trend: no match either
             (-44750, 40.0),   # window2 wide search
             (-140, 85.0),     # window3 naive
         ])
@@ -244,11 +278,10 @@ class TestSegmentDelaysTracking:
 
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
 
-        assert len(scripted.calls) == 4  # one retry call was inserted
+        assert scripted.margins == [0.0, 0.0, 0.0, windowing.WIDE_SEARCH_SEC, 0.0]
         # The reference stays at the planned t=45; the dub is read from
         # WIDE_SEARCH_SEC before where the trend puts it, clamped to 0 here.
-        assert scripted.calls[2] == (45.0, 0.0)
-        assert scripted.margins[2] == windowing.WIDE_SEARCH_SEC
+        assert scripted.calls[3] == (45.0, 0.0)
         # Delay at the window middle: (45 + 5) - (0 + 5 - 44.75) = 0.25 s.
         assert results[1]["Delay"] == 250
         assert results[1]["Score"] == 40.0
@@ -263,7 +296,8 @@ class TestSegmentDelaysTracking:
         scripted = _ScriptedCorrelate([
             (-100, 90.0),  # window1 naive -> anchor
             (5000, 5.0),   # window2 naive: diverges -> retry
-            (10, 5.0),     # window2 retry: still below threshold -> NOT an anchor
+            (10, 5.0),     # window2 read on the trend: still below threshold
+            (7, 4.0),      # window2 wide search: no better -> NOT an anchor
             (-105, 90.0),  # window3 naive: checked only against window1's anchor
                            # (window2 never qualified), well within tolerance
         ])
@@ -271,7 +305,7 @@ class TestSegmentDelaysTracking:
 
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
 
-        assert len(scripted.calls) == 4
+        assert len(scripted.calls) == 5
         assert results[2]["Delay"] == -105
         assert results[2]["Score"] == 90.0
 

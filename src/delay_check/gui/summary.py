@@ -151,6 +151,16 @@ def _describe(result: AnalysisResult) -> Summary:
     if verdict is Verdict.DRIFT:
         headline = "The delay changes steadily over time"
         details = _drift_lines(drift)
+        if result.progressive is not None:
+            # Edits on top of the speed difference.
+            details.append(
+                "After the tempo correction and that delay, the delay still jumps "
+                "(sizes are for the corrected dub; times in the reference):"
+            )
+            details += [
+                f"Jump {i}: {describe_step(step)}."
+                for i, step in enumerate(result.progressive["steps"], start=1)
+            ]
     elif verdict is Verdict.PROGRESSIVE:
         headline = "The delay jumps at specific points"
         details = _progressive_lines(progressive)

@@ -54,6 +54,7 @@ class Config:
             "base_confidence": 20.0,
             "max_per_segment": 20.0,
             "segments_to_analyze": 8,
+            "window_spacing_sec": 300,
             "constant_confidence_percent": 95,
             "penalty_factors": {
                 "excellent": 1.0,
@@ -249,7 +250,15 @@ class Config:
 
     @property
     def segments_to_analyze(self) -> int:
+        """The fewest windows analyzed, however short the file."""
         return self.get("confidence_scoring", "segments_to_analyze", default=8)
+
+    @property
+    def window_spacing_sec(self) -> float:
+        """Longer files get more windows, at most this far apart (seconds);
+        0 keeps exactly segments_to_analyze windows.
+        """
+        return self.get("confidence_scoring", "window_spacing_sec", default=300)
 
     @property
     def constant_confidence_percent(self) -> float:

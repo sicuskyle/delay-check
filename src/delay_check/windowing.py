@@ -1,4 +1,5 @@
 import logging
+import math
 from pathlib import Path
 
 from delay_check.config import get_config
@@ -14,6 +15,20 @@ from delay_check.drift import linear_fit
 
 
 config = get_config()
+
+
+def window_count(
+    duration_sec: float, max_sec: float, minimum: int, spacing_sec: float
+) -> int:
+    """How many windows to analyze: at least `minimum`, and enough that their
+    starts are no more than spacing_sec apart. With a fixed count a two-hour
+    film got one window every 17 minutes, and a change that comes and goes
+    between two windows was never seen.
+    """
+    if spacing_sec <= 0:
+        return minimum
+    span = max(duration_sec - max_sec, 0)
+    return max(minimum, math.ceil(span / spacing_sec) + 1)
 
 
 def segments_times(max_duration_sec, max_sec, n_segments):
@@ -146,15 +161,10 @@ async def segment_delays(
     if max_sec is None:
         max_sec = config.segment_analysis_time_sec
 
-    n_segments = config.segments_to_analyze
     confidence_threshold = config.confidence_threshold
     deviation_cap_ms = max_sec * 1000 * TRACKING_DEVIATION_FRACTION
 
     print_Title("Phase 1: Analyzing windows across the file", 55)
-    echo(f"Strategy:\nFingerprints + Cross-Correlation ({n_segments} windows)")
-    analize_time = f"  > {ms_to_timestamp(sec_to_ms(max_sec))} ({str(max_sec)} Seconds)"
-
-    echo(f"Time to be analyzed per window: \n {analize_time}\n")
 
     try:
         echo('Identifying the audio with the shortest duration...')
@@ -166,6 +176,13 @@ async def segment_delays(
         logging.error(f"Error getting audio duration: {e}")
         echo(f"\n[ERROR] Failed to get audio duration: {e}")
         raise
+
+    n_segments = window_count(
+        max_duration_sec, max_sec, config.segments_to_analyze, config.window_spacing_sec
+    )
+    echo(f"Strategy:\nFingerprints + Cross-Correlation ({n_segments} windows)")
+    analize_time = f"  > {ms_to_timestamp(sec_to_ms(max_sec))} ({str(max_sec)} Seconds)"
+    echo(f"Time to be analyzed per window: \n {analize_time}\n")
 
     echo('Calculating all window times...')
 
@@ -224,19 +241,34 @@ async def segment_delays(
                 reason = "did not correlate"
 
             if reason is not None:
-                echo(
-                    f"    Naive delay ({delay_ms} ms) {reason}\n"
-                    f"    -- searching {WIDE_SEARCH_SEC} s to each side"
-                )
-                predicted_ms = speed_delay_ms(seg_st_time)
-                if anchors:
-                    predicted_ms += _predict_delay_ms(anchors, seg_st_time)
-                wide = await measure_wide(predicted_ms)
                 retried = True
-                # Keep whichever read matched better: a real jump the naive
-                # read already caught scores the same either way.
-                if wide[1] > corr_score:
-                    delay_ms, corr_score, ref_start = wide
+                predicted_ms = speed_delay_ms(seg_st_time)
+                settled = False
+                if anchors:
+                    # First where the trend says it is: content that repeats
+                    # (the same music cue minutes later) can outscore the
+                    # right match in a wide search, never in this one.
+                    predicted_ms += _predict_delay_ms(anchors, seg_st_time)
+                    echo(
+                        f"    Naive delay ({delay_ms} ms) {reason}\n"
+                        f"    -- retrying where the trend puts it"
+                    )
+                    tracked = await measure(predicted_ms)
+                    middle = tracked[2] + max_sec / 2
+                    expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
+                    settled = (
+                        tracked[1] >= confidence_threshold
+                        and abs(tracked[0] - expected_ms) <= deviation_cap_ms
+                    )
+                    if settled or tracked[1] > corr_score:
+                        delay_ms, corr_score, ref_start = tracked
+                if not settled:
+                    echo(f"    -- searching {WIDE_SEARCH_SEC} s to each side")
+                    wide = await measure_wide(predicted_ms)
+                    # Keep whichever read matched better: a real jump the
+                    # naive read already caught scores the same either way.
+                    if wide[1] > corr_score:
+                        delay_ms, corr_score, ref_start = wide
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
