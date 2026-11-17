@@ -47,15 +47,11 @@ def _patch_pipeline(monkeypatch, verdict=Verdict.CONSTANT, **fields):
     async def fake_audio_samples(ref_info, dub_info):
         return "ref_sample.wav", "dub_sample.wav"
 
-    async def fake_measure(ref_sample, dub_sample):
-        return _SEGMENTS, {"ratio": 1.0, "label": None, "scores": {}}
+    async def fake_run(ref_sample, dub_sample):
+        return AnalysisResult(segments=_SEGMENTS, verdict=verdict, **fields)
 
     monkeypatch.setattr(cli, "audio_samples", fake_audio_samples)
-    monkeypatch.setattr(cli, "measure", fake_measure)
-    monkeypatch.setattr(
-        cli, "evaluate",
-        lambda segments, speed=None: AnalysisResult(segments=segments, verdict=verdict, **fields),
-    )
+    monkeypatch.setattr(cli, "run", fake_run)
 
 
 class TestDelayCheckOutcomes:

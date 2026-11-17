@@ -288,6 +288,54 @@ class TestAnalyze:
         assert result.verdict is Verdict.DRIFT
 
 
+class TestRun:
+    _STEPPED = [
+        {"Delay": d, "Score": 50.0, "StartSec": s, "EndSec": s + 60}
+        for s, d in zip(_STARTS, [0, 0, 0, 0, 2000, 2000, 2000, 2000])
+    ]
+
+    def _patch(self, monkeypatch, segments, locate):
+        async def fake_measure(ref_sample, dub_sample, on_window=None, should_stop=None):
+            return [dict(s) for s in segments], {"ratio": 1.0, "label": None, "scores": {}}
+
+        monkeypatch.setattr(api, "measure", fake_measure)
+        monkeypatch.setattr(api, "locate_steps", locate)
+
+    @pytest.mark.asyncio
+    async def test_progressive_jumps_are_located(self, monkeypatch):
+        async def fake_locate(ref, dub, progressive, should_stop=None):
+            return [dict(step, dub_sec=3500.0, action="insert") for step in progressive["steps"]]
+
+        self._patch(monkeypatch, self._STEPPED, fake_locate)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert result.progressive["steps"][0]["dub_sec"] == 3500.0
+
+    @pytest.mark.asyncio
+    async def test_a_failed_location_keeps_the_verdict_and_the_brackets(self, monkeypatch):
+        async def failing_locate(ref, dub, progressive, should_stop=None):
+            raise AudioProcessingError("boom")
+
+        self._patch(monkeypatch, self._STEPPED, failing_locate)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert "dub_sec" not in result.progressive["steps"][0]
+
+    @pytest.mark.asyncio
+    async def test_other_verdicts_locate_nothing(self, monkeypatch):
+        async def unexpected_locate(*args, **kwargs):
+            raise AssertionError("should not be called")
+
+        constant = [dict(s, Delay=120) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, unexpected_locate)
+
+        assert (await api.run("ref.wav", "dub.wav")).verdict is Verdict.CONSTANT
+
+
 class _KeepCacheOff:
     keep_cache = False
 

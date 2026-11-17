@@ -12,7 +12,7 @@ from delay_check.utils import (
     check_file, get_sample_pair, discard_samples, clear_cache, format_size,
     FileValidationError, AudioProcessingError
 )
-from delay_check.api import evaluate, measure, Verdict
+from delay_check.api import run, Verdict
 from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
@@ -188,12 +188,11 @@ async def delay_check():
         ref_sample_path, dub_sample_path = await audio_samples(ref_file_info, dub_file_info)
 
         try:
-            segment_results, speed = await measure(ref_sample_path, dub_sample_path)
+            result = await run(ref_sample_path, dub_sample_path)
         finally:
             if not config.keep_cache:
                 discard_samples(ref_sample_path, dub_sample_path)
 
-        result = evaluate(segment_results, speed)
         delay = _report_result(result, dub_file_info)
         _report_isolated_windows(result)
         _report_unmatched_edges(result)

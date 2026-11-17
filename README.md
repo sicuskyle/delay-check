@@ -145,7 +145,7 @@ The `config.json` file inside the package allows you to customize all program pa
 
 ## Regression corpus
 
-`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`). A case can also give the expected delay (`delay_ms`, `tolerance_ms`), the size of each jump (`steps_ms`), the drift (`drift_percent`, `conversion`) and which edges should not match (`unmatched_edges`). Run it before and after changing thresholds or the correlation:
+`tools/regression.py` runs the analysis over your own real file pairs and checks each result against the verdict you recorded for it (`constant`, `drift`, `progressive`, `not_constant` or `unrelated`). A case can also give the expected delay (`delay_ms`, `tolerance_ms`), the size of each jump (`steps_ms`) and where it is in the dub (`step_positions_dub_sec`, which must fall inside the reported span), the drift (`drift_percent`, `conversion`) and which edges should not match (`unmatched_edges`). Run it before and after changing thresholds or the correlation:
 
 ```bash
 cp tools/regression_cases.example.json tools/regression_cases.json   # then edit it
@@ -195,6 +195,15 @@ A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower, w
 
 Thresholds are in milliseconds, not milliseconds per second, so the verdict does not depend on how long the file is or how far apart the windows are.
 
+### Phase 3: Locating the jumps
+For a progressive delay, each jump is first known only to lie between two windows minutes apart. It is then located by **alignment, not by looking for silence**: a jump can sit between two scenes that run straight into each other, with no pause at all. Before the jump the reference matches the dub moved by the delay before it (A); after it, by the delay after it (B).
+
+1. **Bisection**: a 20 s probe in the middle of the bracket says whether that point still matches A or already matches B, until the bracket is 40 s wide. A probe that matches neither (only dialogue, silence) is moved a little to either side.
+2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison.
+3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool then reports the whole stretch and marks the point as approximate.
+
+On the synthetic corpus every real jump point falls inside the reported span, and most are within 0.05 s of it.
+
 ## Interpreting results
 
 ### Verdicts
@@ -203,7 +212,7 @@ Thresholds are in milliseconds, not milliseconds per second, so the verdict does
 |---|---|---|
 | `constant` | One delay holds for the whole file | Apply that delay |
 | `drift` | The dub plays at a different speed | Apply the suggested `atempo`, then the delay left after it |
-| `progressive` | The delay jumps at specific points | Fix each jump: insert silence for a positive jump, cut for a negative one |
+| `progressive` | The delay jumps at specific points | At each point given, insert into the dub (positive jump) or cut from it (negative jump) |
 | `not_constant` | A delay exists, but part of the file leaves it | Review the listed windows by hand |
 | `unrelated` | No delay could be established | The files are not the same content, or are very different cuts |
 
@@ -252,7 +261,17 @@ When the first or last window measures nothing while the one next to it does, th
  The result above does not cover it; check the intro by hand.
 ```
 
-The jump in a shortened or removed intro is only bracketed between two windows, minutes apart; its exact position has to be found by hand.
+A shortened or removed intro is located like any other jump (see Phase 3).
+
+### Progressive delay
+Each jump comes with where to fix it, in dub time:
+
+```
+    #1: insert 2005 ms into the dub at 00:08:33.889 (approximate: anywhere between 00:08:33.076 and 00:08:34.365)
+    #2: insert 2000 ms into the dub at 00:17:44.069
+```
+
+A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there). "Approximate" means there was little shared sound around the point: it lies somewhere in the span given.
 
 ### Windows slightly off
 With a constant delay, a window that measured up to 250 ms off while the windows on both sides agree is pointed out rather than breaking the verdict:
@@ -311,6 +330,7 @@ delay-check/
 │       ├── fileinfo.py      # Multimedia file information
 │       ├── speed.py         # Frame-rate conversion check (Phase 0)
 │       ├── utils.py         # Audio-specific utilities
+│       ├── localization.py  # Where each jump of a progressive delay happens
 │       ├── windowing.py     # Window analysis, tracking and wide search
 │       ├── gui/             # Optional PySide6 interface
 │       └── config.json      # Default configuration

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import statistics
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -13,8 +14,9 @@ from delay_check.drift import (
     analyze_timebase_drift, detect_progressive_delay, drift_from_fit
 )
 from delay_check.fileinfo import FileInfo
+from delay_check.localization import locate_steps
 from delay_check.speed import detect_speed_ratio
-from delay_check.utils import discard_samples, get_sample_pair
+from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
 from delay_check.windowing import segment_delays
 
 
@@ -225,6 +227,31 @@ async def measure(
     return segments, speed
 
 
+async def run(
+    ref_sample: Path,
+    dub_sample: Path,
+    on_window: Callable[[int, int, dict], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> AnalysisResult:
+    """measure(), evaluate(), and for a progressive delay, where each jump
+    happens (see localization.locate_steps), on already extracted samples.
+    """
+    segments, speed = await measure(
+        ref_sample, dub_sample, on_window=on_window, should_stop=should_stop
+    )
+    result = evaluate(segments, speed)
+    if result.verdict is Verdict.PROGRESSIVE:
+        try:
+            result.progressive["steps"] = await locate_steps(
+                ref_sample, dub_sample, result.progressive, should_stop=should_stop
+            )
+        except AudioProcessingError as e:
+            # The verdict stands without the exact points; the steps keep
+            # their window brackets.
+            logging.error(f"Could not locate the jumps: {e}")
+    return result
+
+
 async def analyze(
     ref_file: FileInfo,
     dub_file: FileInfo,
@@ -252,7 +279,7 @@ async def analyze(
         ref_sample, dub_sample = await asyncio.to_thread(
             get_sample_pair, ref_file, dub_file, should_stop
         )
-        segment_results, speed = await measure(
+        result = await run(
             ref_sample, dub_sample, on_window=on_window, should_stop=should_stop
         )
         completed = True
@@ -260,6 +287,5 @@ async def analyze(
         if not get_config().keep_cache and not (completed and keep_samples):
             discard_samples(ref_file.get_sample_path(), dub_file.get_sample_path())
 
-    result = evaluate(segment_results, speed)
     result.ref_sample, result.dub_sample = ref_sample, dub_sample
     return result

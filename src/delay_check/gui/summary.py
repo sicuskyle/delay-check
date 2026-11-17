@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
+from delay_check.drift import describe_step
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
@@ -49,13 +50,19 @@ def _drift_lines(drift: dict) -> list[str]:
 
 
 def _progressive_lines(progressive: dict) -> list[str]:
-    # Deliberately no per-jump listing: the GUI only reports that the
-    # pattern exists; the CLI has the window-by-window breakdown.
-    return [
+    lines = [
         "Progressive delay: the delay shifts at specific points of the file "
         "(inserted or removed pauses, added or cut scenes). Fix each point "
         "individually; a fixed offset or a tempo change will not correct this.",
     ]
+    # What to do at each located jump. Steps that could not be located only
+    # have their window brackets, which belong to the Details window.
+    lines += [
+        f"Jump {i}: {describe_step(step)}."
+        for i, step in enumerate(progressive["steps"], start=1)
+        if "dub_sec" in step
+    ]
+    return lines
 
 
 def _drift_check(drift: dict | None) -> Check:

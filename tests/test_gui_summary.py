@@ -105,6 +105,18 @@ class TestDescribe:
         assert _tags(summary) == [NOT_CONSTANT, DETECTED, NOT_DETECTED]
         assert "Review the audio files visually" not in _text(summary)
 
+    def test_located_jumps_say_what_to_do(self):
+        located = dict(
+            _PROGRESSIVE["steps"][0], ref_sec=90.5, dub_sec=89.5, action="insert",
+            span_dub_sec=(89.45, 89.6), exact=True,
+        )
+        progressive = dict(_PROGRESSIVE, steps=[located])
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.PROGRESSIVE, progressive=progressive,
+        ))
+
+        assert "Jump 1: insert 2000 ms into the dub at 00:01:29.500." in _text(summary)
+
     def test_window_slightly_off_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=11,

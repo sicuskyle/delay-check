@@ -1,0 +1,140 @@
+import numpy as np
+import pytest
+import soundfile as sf
+
+from delay_check.localization import (
+    _read, locate_step, locate_steps, switch_scores, switch_span, uninformative_span,
+)
+from delay_check.commons import AnalysisCancelled
+
+SR = 44100
+
+
+class TestSwitchScores:
+    def test_best_frame_is_where_a_gives_way_to_b(self):
+        sim_a = np.r_[np.ones(100), np.zeros(100)]
+        sim_b = np.r_[np.zeros(100), np.ones(100)]
+
+        assert int(np.argmax(switch_scores(sim_a, sim_b, 0))) == 100
+
+    def test_gap_frames_count_for_neither(self):
+        # A until 100, nothing for 50 frames (only the reference has them),
+        # B from 150 on: the switch is at 100, not in the middle of the gap.
+        sim_a = np.r_[np.ones(100), np.zeros(150)]
+        sim_b = np.r_[np.zeros(150), np.ones(100)]
+
+        assert int(np.argmax(switch_scores(sim_a, sim_b, 50))) == 100
+
+    def test_one_score_per_possible_switch(self):
+        assert len(switch_scores(np.zeros(200), np.zeros(200), 30)) == 171
+
+
+class TestSwitchSpan:
+    def test_sharp_peak_gives_a_single_frame(self):
+        scores = np.array([0.0, 1.0, 5.0, 1.0, 0.0])
+        assert switch_span(scores, noise=0.5) == (2, 2, 2)
+
+    def test_flat_top_widens_the_span(self):
+        scores = np.array([0.0, 4.8, 5.0, 4.9, 0.0])
+        assert switch_span(scores, noise=0.5) == (2, 1, 3)
+
+
+class TestUninformativeSpan:
+    def test_informative_point_stays_put(self):
+        info = np.array([0.0, 0.0, 0.9, 0.0])
+        assert uninformative_span(info, 2, minimum=0.25) == (2, 2)
+
+    def test_extends_over_frames_where_nothing_matches(self):
+        info = np.array([0.9, 0.1, 0.0, 0.1, 0.9])
+        assert uninformative_span(info, 2, minimum=0.25) == (1, 3)
+
+
+class TestRead:
+    def test_pads_before_the_start_and_after_the_end(self, tmp_path):
+        path = tmp_path / "a.wav"
+        sf.write(path, np.ones(SR, dtype=np.float32) * 0.5, SR)
+
+        audio = _read(path, -0.5, 2.0, 1.0, SR)
+
+        assert len(audio) == 2 * SR
+        assert np.all(audio[: SR // 2] == 0)
+        assert np.allclose(audio[SR // 2 + 10: SR + SR // 2 - 10], 0.5, atol=1e-3)
+        assert np.all(audio[SR + SR // 2 + 10:] == 0)
+
+    def test_entirely_outside_the_file_is_silence(self, tmp_path):
+        path = tmp_path / "a.wav"
+        sf.write(path, np.ones(SR, dtype=np.float32), SR)
+
+        assert not np.any(_read(path, 5.0, 1.0, 1.0, SR))
+
+
+def _programme(seconds: float, seed: int = 0) -> np.ndarray:
+    """Noise shaped by a random envelope, so every stretch sounds different
+    and only the right alignment matches."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * SR)
+    envelope = np.repeat(rng.uniform(0.05, 1.0, int(seconds * 8) + 1), SR // 8)[:n]
+    tone = np.sin(2 * np.pi * rng.uniform(200, 2000) * np.arange(n) / SR)
+    return ((rng.standard_normal(n) * 0.3 + tone * 0.2) * envelope).astype(np.float32)
+
+
+def _pair(tmp_path, edit):
+    """A 120 s reference and a dub edited at 60 s."""
+    ref = _programme(120.0)
+    cut = 60 * SR
+    if edit > 0:      # the dub lacks `edit` s the reference has
+        dub = np.r_[ref[:cut], ref[cut + int(edit * SR):]]
+    else:             # the dub has -edit s of silence the reference lacks
+        dub = np.r_[ref[:cut], np.zeros(int(-edit * SR), dtype=np.float32), ref[cut:]]
+    ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+    sf.write(ref_path, ref, SR)
+    sf.write(dub_path, dub, SR)
+    return ref_path, dub_path
+
+
+def _step(jump_ms):
+    return {
+        "before_time_sec": 20.0, "after_time_sec": 100.0,
+        "before_delay_ms": 0.0, "after_delay_ms": float(jump_ms), "jump_ms": float(jump_ms),
+    }
+
+
+class TestLocateStep:
+    @pytest.mark.asyncio
+    async def test_finds_where_the_dub_has_extra_audio(self, tmp_path):
+        # 0.5 s of silence in the dub at 60 s: cut it there.
+        ref, dub = _pair(tmp_path, -0.5)
+
+        step = await locate_step(ref, dub, _step(-500))
+
+        assert step["action"] == "cut"
+        assert step["dub_sec"] == pytest.approx(60.0, abs=0.1)
+        assert step["exact"]
+
+    @pytest.mark.asyncio
+    async def test_finds_where_the_dub_lacks_audio(self, tmp_path):
+        # 2 s of the reference missing from the dub at 60 s: insert there.
+        ref, dub = _pair(tmp_path, 2.0)
+
+        step = await locate_step(ref, dub, _step(2000))
+
+        assert step["action"] == "insert"
+        assert step["dub_sec"] == pytest.approx(60.0, abs=0.1)
+        first, last = step["span_dub_sec"]
+        assert first - 0.05 <= 60.0 <= last + 0.05
+
+    @pytest.mark.asyncio
+    async def test_keeps_what_the_step_already_had(self, tmp_path):
+        ref, dub = _pair(tmp_path, -0.5)
+
+        step = await locate_step(ref, dub, _step(-500))
+
+        assert step["jump_ms"] == -500.0
+        assert step["before_time_sec"] == 20.0
+
+    @pytest.mark.asyncio
+    async def test_should_stop_cancels_before_the_next_jump(self, tmp_path):
+        ref, dub = _pair(tmp_path, -0.5)
+
+        with pytest.raises(AnalysisCancelled):
+            await locate_steps(ref, dub, {"steps": [_step(-500)]}, should_stop=lambda: True)

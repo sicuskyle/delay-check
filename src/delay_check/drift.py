@@ -196,6 +196,28 @@ def print_timebase_drift(drift: dict) -> None:
         print(f" ### Then apply a delay of {drift['delay_after_tempo_ms']} ms")
 
 
+def describe_step(step: dict) -> str:
+    """One line saying what to do about a jump: where and how much to insert
+    into or cut from the dub, or, when it could not be located, between
+    which two windows it is.
+    """
+    jump = step["jump_ms"]
+    if "dub_sec" not in step:
+        before_ts = ms_to_timestamp(int(step["before_time_sec"] * 1000))
+        after_ts = ms_to_timestamp(int(step["after_time_sec"] * 1000))
+        return (
+            f"{jump:+.0f} ms somewhere between {before_ts} and {after_ts} "
+            f"({step['before_delay_ms']:.0f} -> {step['after_delay_ms']:.0f} ms)"
+        )
+    verb = "insert" if step["action"] == "insert" else "cut"
+    where = ms_to_timestamp(int(round(step["dub_sec"] * 1000)))
+    line = f"{verb} {abs(jump):.0f} ms {'into' if verb == 'insert' else 'from'} the dub at {where}"
+    if not step["exact"]:
+        first, last = (ms_to_timestamp(int(round(t * 1000))) for t in step["span_dub_sec"])
+        line += f" (approximate: anywhere between {first} and {last})"
+    return line
+
+
 def print_progressive_delay(progressive: dict) -> None:
     steps = progressive["steps"]
     print_subt("### Progressive Delay Detected ###", 55, center=True)
@@ -206,19 +228,9 @@ def print_progressive_delay(progressive: dict) -> None:
     print(" ### Recommendation: fix each point individually")
     print(" ###   (a global tempo change will not correct this)")
     print(
-        " ### Each range below only brackets the jump between the two\n"
-        " ### nearest sample windows -- the exact edit point within that\n"
-        " ### range needs manual confirmation. A positive jump usually\n"
-        " ### means a pause present in the reference is missing from the\n"
-        " ### dub (add silence there); a negative jump usually means the\n"
-        " ### dub has extra content the reference doesn't (trim it there)."
+        " ### A positive jump means the dub lacks something the reference\n"
+        " ### has (insert silence there); a negative one means the dub has\n"
+        " ### extra content (cut it there). Times are in the dub."
     )
     for i, step in enumerate(steps, start=1):
-        before_ts = ms_to_timestamp(int(step["before_time_sec"] * 1000))
-        after_ts = ms_to_timestamp(int(step["after_time_sec"] * 1000))
-        jump = step["jump_ms"]
-        print(
-            f"    #{i}: {before_ts} - {after_ts} | "
-            f"{step['before_delay_ms']:.0f} -> {step['after_delay_ms']:.0f} ms "
-            f"({jump:+.0f} ms)"
-        )
+        print(f"    #{i}: {describe_step(step)}")

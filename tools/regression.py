@@ -28,6 +28,8 @@ DEFAULT_MANIFEST = Path(__file__).parent / "regression_cases.json"
 DEFAULT_TOLERANCE_MS = 20
 DEFAULT_STEP_TOLERANCE_MS = 40
 DRIFT_PERCENT_REL_TOLERANCE = 0.05
+# How far outside its reported span a located jump may be (s).
+POSITION_TOLERANCE_SEC = 0.1
 
 
 def run_case(case: dict) -> tuple[str, str]:
@@ -65,6 +67,24 @@ def run_case(case: dict) -> tuple[str, str]:
             abs(f - e) > tolerance for f, e in zip(found_steps, expected_steps)
         ):
             return "FAIL", f"expected steps {expected_steps} (+/- {tolerance}), got {found}"
+
+    expected_positions = case.get("step_positions_dub_sec")
+    if expected_positions is not None:
+        steps = result.progressive["steps"]
+        if any("dub_sec" not in step for step in steps):
+            return "FAIL", f"jumps were not located, got {found}"
+        errors = []
+        for step, position in zip(steps, expected_positions):
+            first, last = step["span_dub_sec"]
+            if not first - POSITION_TOLERANCE_SEC <= position <= last + POSITION_TOLERANCE_SEC:
+                return "FAIL", (
+                    f"jump expected at {position:.3f} s in the dub, located at "
+                    f"{step['dub_sec']:.3f} s (span {first:.3f}-{last:.3f}), got {found}"
+                )
+            errors.append(step["dub_sec"] - position)
+        found += ", located " + ", ".join(
+            f"{e:+.3f}s{'' if s['exact'] else ' (approx)'}" for e, s in zip(errors, steps)
+        )
 
     expected_percent = case.get("drift_percent")
     if expected_percent is not None:

@@ -168,6 +168,12 @@ def expected_for(verdict: str, edits, base_delay_ms: int) -> dict:
     elif verdict == "progressive":
         expected["steps_ms"] = [-ms for t, ms in sorted(by_time.items()) if t > 0 and ms]
         expected["start_delay_ms"] = base_delay_ms - by_time.get(0, 0)
+        # Where each jump is in the edited dub: its time in the original dub,
+        # moved by every edit before it.
+        expected["step_positions_dub_sec"] = [
+            round(t + sum(other for when, other in by_time.items() if when < t) / 1000, 3)
+            for t, ms in sorted(by_time.items()) if t > 0 and ms
+        ]
     return expected
 
 

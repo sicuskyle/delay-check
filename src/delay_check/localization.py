@@ -1,0 +1,278 @@
+"""Finds where each jump of a progressive delay happens, to the frame.
+
+The analysis windows only bracket a jump between two windows minutes apart.
+This narrows it down by alignment, not by looking for silence: a jump can
+sit between two scenes that run straight into each other, with no pause
+at all. Before the jump the reference matches the dub moved by the delay
+before it (A); after it, by the delay after it (B). That switch is what is
+searched for.
+
+1. Bisection: a short probe in the middle of the bracket says whether that
+   point still matches A or already matches B, until the bracket is a few
+   probes wide. A probe that matches neither (dialogue only, silence) is
+   moved a little to either side.
+2. Frame by frame: over what is left, the reference is compared with the
+   dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a
+   time. The jump is where the reference stops matching A better and starts
+   matching B better. When the jump is positive the reference has a stretch
+   the dub lacks (|jump| long) right after that point, which matches
+   neither and is left out of the comparison.
+
+Sign convention (same as the analysis): delay = reference time - dub time.
+A positive jump means the dub lacks what the reference has from that point
+for jump ms: insert that much into the dub there. A negative jump means the
+dub has |jump| ms the reference does not: cut it from the dub there.
+"""
+import numpy as np
+
+from delay_check.commons import AnalysisCancelled
+from delay_check.config import get_config
+from delay_check.fgp import compute_fingerprint, find_offset_fgp
+from delay_check.utils import load_audio_sf, get_duration, ms_to_seconds
+from delay_check.windowing import _window_delay_ms
+
+
+# Length (s) of a bisection probe.
+PROBE_SEC = 20.0
+
+# Bisection stops once the bracket is this many probes wide.
+FINE_SPAN_PROBES = 2
+
+# A probe matches a delay when it measures within this much of it (ms).
+PROBE_TOLERANCE_MS = 100
+
+# Where a probe that matches neither delay is tried again, as a fraction of
+# PROBE_SEC to either side.
+PROBE_RETRY_OFFSETS = (0.5, -0.5, 1.0, -1.0)
+
+# Frame similarities are averaged over this long (s) before comparing.
+SMOOTH_SEC = 0.2
+
+# Scores within this many "noise units" of the best count as just as good;
+# a noise unit is the spread of the frame-by-frame difference between the
+# two alignments times the smoothing length (see switch_span).
+SPAN_NOISE = 1.0
+
+# A frame where neither alignment reaches this similarity (averaged over
+# INFO_SMOOTH_SEC) tells nothing about where the switch is.
+INFO_MIN = 0.25
+INFO_SMOOTH_SEC = 1.0
+
+# A point whose span is wider than this (s) is reported as approximate.
+MAX_EXACT_SPAN_SEC = 1.0
+
+
+def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
+    """duration_sec of audio from start_sec, padded with silence where it
+    falls before the start or after the end of the file.
+    """
+    n = int(round(duration_sec * sr))
+    out = np.zeros(n, dtype=np.float32)
+    begin = max(start_sec, 0.0)
+    end = min(start_sec + duration_sec, file_sec)
+    if end <= begin:
+        return out
+    audio = load_audio_sf(path, begin, end - begin)
+    offset = int(round((begin - start_sec) * sr))
+    out[offset:offset + len(audio)] = audio[: n - offset]
+    return out
+
+
+class _Files:
+    def __init__(self, ref_sample, dub_sample):
+        config = get_config()
+        self.ref, self.dub = ref_sample, dub_sample
+        self.sr = config.sample_rate
+        self.hop = config.mfcc_settings["hop_length"]
+        self.ref_sec = ms_to_seconds(get_duration(ref_sample))
+        self.dub_sec = ms_to_seconds(get_duration(dub_sample))
+
+    def ref_audio(self, start, duration):
+        return _read(self.ref, start, duration, self.ref_sec, self.sr)
+
+    def dub_audio(self, start, duration):
+        return _read(self.dub, start, duration, self.dub_sec, self.sr)
+
+
+async def _probe(files: _Files, center: float, delay_a: float, delay_b: float):
+    """Which of the two delays the reference matches around `center`
+    (seconds): "A", "B" or None. The dub is read wide enough to cover both.
+    """
+    ref_start = center - PROBE_SEC / 2
+    low, high = sorted((delay_a, delay_b))
+    margin = 1.0
+    dub_start = ref_start - high / 1000 - margin
+    dub_len = PROBE_SEC + (high - low) / 1000 + 2 * margin
+    lag_ms, score = await find_offset_fgp(
+        files.ref_audio(ref_start, PROBE_SEC), files.dub_audio(dub_start, dub_len),
+        verbose=False, min_overlap_fraction=0.9,
+    )
+    measured = _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0)
+    if score < get_config().confidence_threshold:
+        return None
+    if abs(measured - delay_a) <= PROBE_TOLERANCE_MS:
+        return "A"
+    if abs(measured - delay_b) <= PROBE_TOLERANCE_MS:
+        return "B"
+    return None
+
+
+async def _classify(files, center, delay_a, delay_b, low, high):
+    """_probe at center, or near it when center matches neither. Returns
+    (side, where) or (None, center).
+    """
+    for offset in (0.0, *PROBE_RETRY_OFFSETS):
+        where = center + offset * PROBE_SEC
+        if not low < where < high:
+            continue
+        side = await _probe(files, where, delay_a, delay_b)
+        if side is not None:
+            return side, where
+    return None, center
+
+
+def _normalized_frames(audio: np.ndarray, sr: int) -> np.ndarray:
+    """MFCC frames, each coefficient z-scored over the stretch, then each
+    frame scaled to unit length, so a dot product is a cosine similarity.
+    """
+    mfcc = compute_fingerprint(audio, sr)
+    mfcc = (mfcc - mfcc.mean(axis=1, keepdims=True)) / (mfcc.std(axis=1, keepdims=True) + 1e-10)
+    norms = np.linalg.norm(mfcc, axis=0, keepdims=True)
+    return mfcc / (norms + 1e-10)
+
+
+def _smooth(values: np.ndarray, frames: int) -> np.ndarray:
+    if frames <= 1:
+        return values
+    kernel = np.ones(frames) / frames
+    return np.convolve(values, kernel, mode="same")
+
+
+def switch_scores(sim_a: np.ndarray, sim_b: np.ndarray, gap_frames: int) -> np.ndarray:
+    """For each frame t, how well "A before t, B from t + gap_frames on"
+    explains the two similarity curves: sum(sim_a - sim_b) before t plus
+    sum(sim_b - sim_a) from t + gap_frames on. The gap frames (a stretch only
+    the reference has) count for neither.
+    """
+    diff = sim_a - sim_b
+    n = len(diff)
+    before = np.concatenate(([0.0], np.cumsum(diff)))      # sum of diff[:t]
+    after = before[-1] - before                            # sum of diff[t:]
+    last = n - gap_frames
+    if last < 0:
+        return np.zeros(1)
+    t = np.arange(last + 1)
+    return before[t] - after[t + gap_frames]
+
+
+def switch_span(scores: np.ndarray, noise: float) -> tuple[int, int, int]:
+    """(best, first, last): the best frame, and the range of frames whose
+    score is within `noise` of it. Where neither alignment matches (only
+    dialogue, silence) the scores barely move and that range widens: the
+    switch can be anywhere in it.
+    """
+    best = int(np.argmax(scores))
+    near = np.flatnonzero(scores >= scores[best] - noise)
+    return best, int(near.min()), int(near.max())
+
+
+def uninformative_span(info: np.ndarray, best: int, minimum: float) -> tuple[int, int]:
+    """The frames around `best` where `info` stays below `minimum`, as
+    (first, last); just (best, best) when best itself is informative.
+    """
+    first = last = best
+    if info[best] >= minimum:
+        return first, last
+    while first > 0 and info[first - 1] < minimum:
+        first -= 1
+    while last < len(info) - 1 and info[last + 1] < minimum:
+        last += 1
+    return first, last
+
+
+async def _fine(files: _Files, low: float, high: float, delay_a: float, delay_b: float):
+    """Frame-level search for the switch between low and high (reference
+    seconds). Returns (ref_sec, (first_sec, last_sec)): the best point and
+    the span it could be anywhere in."""
+    jump_ms = delay_b - delay_a
+    gap_sec = max(jump_ms, 0) / 1000
+    start = low - PROBE_SEC / 2
+    length = (high - low) + PROBE_SEC + gap_sec
+    ref = _normalized_frames(files.ref_audio(start, length), files.sr)
+    dub_a = _normalized_frames(files.dub_audio(start - delay_a / 1000, length), files.sr)
+    dub_b = _normalized_frames(files.dub_audio(start - delay_b / 1000, length), files.sr)
+    n = min(ref.shape[1], dub_a.shape[1], dub_b.shape[1])
+    smooth = max(int(SMOOTH_SEC * files.sr / files.hop), 1)
+    sim_a = _smooth(np.sum(ref[:, :n] * dub_a[:, :n], axis=0), smooth)
+    sim_b = _smooth(np.sum(ref[:, :n] * dub_b[:, :n], axis=0), smooth)
+
+    frame_sec = files.hop / files.sr
+    gap = int(round(gap_sec / frame_sec))
+    scores = switch_scores(sim_a, sim_b, gap)
+    noise = SPAN_NOISE * float(np.std(sim_a - sim_b)) * smooth
+    best, first, last = switch_span(scores, noise)
+
+    # Moving the point across frames where the reference matches neither
+    # alignment (A before it, B after the gap) changes nothing measurable:
+    # the point can be anywhere there.
+    info_smooth = max(int(INFO_SMOOTH_SEC / frame_sec), 1)
+    info_a = _smooth(sim_a, info_smooth)
+    info_b = _smooth(sim_b, info_smooth)
+    # One value per candidate frame t: A at t, B at t + gap (past the end of
+    # the stretch there is nothing to match, so it counts as no match).
+    usable = len(scores)
+    padding = np.full(usable, -1.0)
+    at_point = np.concatenate((info_a, padding))[:usable]
+    after_gap = np.concatenate((info_b[gap:], padding))[:usable]
+    info = np.maximum(at_point, after_gap)
+    left, right = uninformative_span(info, best, INFO_MIN)
+    first, last = min(first, left), max(last, right)
+    return start + best * frame_sec, (start + first * frame_sec, start + last * frame_sec)
+
+
+async def locate_step(ref_sample, dub_sample, step: dict, files: _Files | None = None) -> dict:
+    """Where one jump happens. `step` comes from detect_progressive_delay.
+
+    Returns the step with, added: "ref_sec" and "dub_sec" (where the jump
+    starts in each file), "action" ("insert" or "cut", on the dub, of
+    |jump_ms| at dub_sec), "span_ref_sec" / "span_dub_sec" (the stretch the
+    point could be anywhere in, when there is little shared sound around
+    it) and "exact" (whether that stretch is at most MAX_EXACT_SPAN_SEC).
+    """
+    files = files or _Files(ref_sample, dub_sample)
+    delay_a, delay_b = step["before_delay_ms"], step["after_delay_ms"]
+    low, high = step["before_time_sec"], step["after_time_sec"]
+
+    while high - low > FINE_SPAN_PROBES * PROBE_SEC:
+        side, where = await _classify(files, (low + high) / 2, delay_a, delay_b, low, high)
+        if side == "A":
+            low = where
+        elif side == "B":
+            high = where
+        else:
+            break
+
+    ref_sec, (first, last) = await _fine(files, low, high, delay_a, delay_b)
+    jump = step["jump_ms"]
+    return {
+        **step,
+        "ref_sec": ref_sec,
+        "dub_sec": ref_sec - delay_a / 1000,
+        "action": "insert" if jump > 0 else "cut",
+        "span_ref_sec": (first, last),
+        "span_dub_sec": (first - delay_a / 1000, last - delay_a / 1000),
+        "exact": last - first <= MAX_EXACT_SPAN_SEC,
+    }
+
+
+async def locate_steps(ref_sample, dub_sample, progressive: dict, should_stop=None) -> list[dict]:
+    """locate_step for every jump of a progressive delay. should_stop is
+    polled before each one; returning True ends with AnalysisCancelled.
+    """
+    files = _Files(ref_sample, dub_sample)
+    located = []
+    for step in progressive["steps"]:
+        if should_stop is not None and should_stop():
+            raise AnalysisCancelled("Analysis cancelled")
+        located.append(await locate_step(ref_sample, dub_sample, step, files))
+    return located
