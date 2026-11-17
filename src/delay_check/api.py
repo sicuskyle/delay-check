@@ -302,12 +302,23 @@ async def _check_edge_probes(ref_sample, dub_sample, result: AnalysisResult) -> 
     result.unmatched_edges.sort(key=lambda edge: edge["edge"] != "start")
 
 
+# Messages for each stage after the windows (see on_stage in analyze()).
+STAGE_SPEED = "Checking for a frame-rate conversion..."
+STAGE_JUMPS = "Locating the jumps..."
+STAGE_CONTENT = "Checking the intro, the ending and the content..."
+
+
+def _stage(on_stage, text: str) -> None:
+    echo(text)
+    if on_stage is not None:
+        on_stage(text)
+
+
 async def _check_differing(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
     """Fills result.differing for a constant delay, leaving out what an
     intro or ending note already covers."""
     if result.verdict is not Verdict.CONSTANT:
         return
-    echo("Checking the whole file for content that differs...")
     files = _Files(ref_sample, dub_sample)
     noted = [(edge["start_sec"], edge["end_sec"]) for edge in result.unmatched_edges]
     for start, end in await differing_stretches(files, result.median_delay_ms, should_stop):
@@ -321,10 +332,13 @@ async def measure(
     dub_sample: Path,
     on_window: Callable[[int, int, dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> tuple[list[dict], dict]:
     """Checks for a frame-rate conversion, then measures the windows with it
     applied. Returns (segments, speed) for evaluate().
     """
+    if on_stage is not None:
+        on_stage(STAGE_SPEED)    # detect_speed_ratio prints its own message
     speed = await detect_speed_ratio(ref_sample, dub_sample, should_stop=should_stop)
     segments = await segment_delays(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
@@ -338,18 +352,23 @@ async def run(
     dub_sample: Path,
     on_window: Callable[[int, int, dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_stage: Callable[[str], None] | None = None,
 ) -> AnalysisResult:
     """measure(), evaluate(), and for a progressive delay, where each jump
     happens (see localization.locate_steps), on already extracted samples.
+    Then the intro, the ending and, for a constant delay, the whole file are
+    checked for content that differs.
     """
     segments, speed = await measure(
-        ref_sample, dub_sample, on_window=on_window, should_stop=should_stop
+        ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
+        on_stage=on_stage,
     )
     result = evaluate(segments, speed)
     if result.progressive is not None and result.verdict in (Verdict.PROGRESSIVE, Verdict.DRIFT):
         # Jumps on top of a frame-rate conversion are located on the dub
         # with its tempo corrected.
         ratio = result.drift["ratio"] if result.verdict is Verdict.DRIFT else 1.0
+        _stage(on_stage, STAGE_JUMPS)
         try:
             result.progressive["steps"] = await locate_steps(
                 ref_sample, dub_sample, result.progressive, should_stop=should_stop,
@@ -359,6 +378,8 @@ async def run(
             # The verdict stands without the exact points; the steps keep
             # their window brackets.
             logging.error(f"Could not locate the jumps: {e}")
+    if result.verdict not in (Verdict.UNRELATED, Verdict.DRIFT):
+        _stage(on_stage, STAGE_CONTENT)
     try:
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
@@ -373,12 +394,16 @@ async def analyze(
     on_window: Callable[[int, int, dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     keep_samples: bool = False,
+    on_stage: Callable[[str], None] | None = None,
 ) -> AnalysisResult:
     """Runs the whole pipeline for two files already validated by check_file.
     Requires utils.initialize() to have been called once beforehand.
 
     on_window(index, total, segment) is called after each window finishes,
-    from the event loop's thread.
+    from the event loop's thread. on_stage(message) is called, from the same
+    thread, when a stage without windows starts (the frame-rate check before
+    them; locating the jumps and checking the content after them), so a
+    caller can show it is still working.
 
     should_stop() is polled while extracting audio and before each window,
     possibly from other threads; once it returns True the analysis ends with
@@ -395,7 +420,8 @@ async def analyze(
             get_sample_pair, ref_file, dub_file, should_stop
         )
         result = await run(
-            ref_sample, dub_sample, on_window=on_window, should_stop=should_stop
+            ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
+            on_stage=on_stage,
         )
         completed = True
     finally:

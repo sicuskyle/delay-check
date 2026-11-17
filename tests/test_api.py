@@ -285,8 +285,13 @@ class TestAnalyze:
         def should_stop():
             return False
 
-        result = await api.analyze("ref", "dub", on_window=on_window, should_stop=should_stop)
+        stages = []
 
+        result = await api.analyze(
+            "ref", "dub", on_window=on_window, should_stop=should_stop, on_stage=stages.append
+        )
+
+        assert stages == [api.STAGE_SPEED, api.STAGE_CONTENT]
         assert seen["samples"] == ("ref.wav", "dub.wav")
         assert seen["on_window"] is on_window
         assert seen["sample_should_stop"] is should_stop
@@ -327,7 +332,9 @@ class TestRun:
     def _patch(self, monkeypatch, segments, locate, speed=None):
         speed = speed or {"ratio": 1.0, "label": None, "scores": {}}
 
-        async def fake_measure(ref_sample, dub_sample, on_window=None, should_stop=None):
+        async def fake_measure(
+            ref_sample, dub_sample, on_window=None, should_stop=None, on_stage=None
+        ):
             return [dict(s) for s in segments], speed
 
         monkeypatch.setattr(api, "measure", fake_measure)
@@ -363,6 +370,28 @@ class TestRun:
         result = await api.run("ref.wav", "dub.wav")
 
         assert result.differing == [{"start_sec": 3000.0, "end_sec": 3060.0}]
+
+    @pytest.mark.asyncio
+    async def test_stages_after_the_windows_are_announced_in_order(self, monkeypatch):
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
+            return progressive["steps"]
+
+        self._patch(monkeypatch, self._STEPPED, fake_locate)
+        stages = []
+
+        await api.run("ref.wav", "dub.wav", on_stage=stages.append)
+
+        assert stages == [api.STAGE_JUMPS, api.STAGE_CONTENT]
+
+    @pytest.mark.asyncio
+    async def test_a_constant_delay_only_announces_the_content_check(self, monkeypatch):
+        constant = [dict(s, Delay=120) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+        stages = []
+
+        await api.run("ref.wav", "dub.wav", on_stage=stages.append)
+
+        assert stages == [api.STAGE_CONTENT]
 
     @pytest.mark.asyncio
     async def test_only_a_constant_delay_is_checked_for_content_that_differs(

@@ -15,6 +15,8 @@ class AnalysisWorker(QThread):
     Cancel it with requestInterruption(): the pipeline polls for it.
     """
     window_done = Signal(int, int, dict)
+    # A stage without windows started (see api.analyze); the message to show.
+    stage = Signal(str)
     succeeded = Signal(object)
     failed = Signal(str)
     cancelled = Signal()
@@ -38,6 +40,7 @@ class AnalysisWorker(QThread):
                     # The details window reads the samples after the
                     # analysis; MainWindow deletes them when keep_cache is off.
                     keep_samples=True,
+                    on_stage=self.stage.emit,
                 )
             )
         except AnalysisCancelled:

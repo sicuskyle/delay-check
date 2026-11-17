@@ -355,6 +355,7 @@ class MainWindow(QMainWindow):
             self._dub.path, self._dub.track_number, self,
         )
         self._worker.window_done.connect(self._on_window)
+        self._worker.stage.connect(self._on_stage)
         self._worker.succeeded.connect(self._on_result)
         self._worker.failed.connect(self._on_failed)
         self._worker.cancelled.connect(self._on_cancelled)
@@ -366,6 +367,12 @@ class MainWindow(QMainWindow):
         self._progress.setValue(index)
         self._status.setText(f"Analyzed window {index} of {total}")
 
+    def _on_stage(self, message: str):
+        # These stages report no progress of their own: a busy bar shows
+        # the analysis is still running.
+        self._progress.setRange(0, 0)
+        self._status.setText(message)
+
     def _on_result(self, result):
         self._result = result
         self._show_details.setEnabled(True)
@@ -376,6 +383,9 @@ class MainWindow(QMainWindow):
             value.setText(check.value)
         self._details.setText("\n".join(summary.details))
         self._status.setText("Done." if summary.ok else "Done, with warnings.")
+        # The last stage left the bar busy: show it complete.
+        self._progress.setRange(0, 1)
+        self._progress.setValue(1)
 
     def _on_failed(self, message: str):
         self._headline.setText("Analysis failed")
