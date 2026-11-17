@@ -173,6 +173,8 @@ def detect_progressive_delay(
         return None
 
     return {
+        # The delay before the first jump: applied first, like a constant one.
+        "start_delay_ms": ys[kept[0]],
         "steps": steps,
         "total_jump_ms": sum(s["jump_ms"] for s in steps),
         "isolated_times_sec": [xs[i] for i in isolated],
@@ -196,25 +198,38 @@ def print_timebase_drift(drift: dict) -> None:
         print(f" ### Then apply a delay of {drift['delay_after_tempo_ms']} ms")
 
 
+def _ts(seconds: float) -> str:
+    return ms_to_timestamp(int(round(seconds * 1000)))
+
+
+def describe_start(progressive: dict) -> str:
+    """What to do before any jump: the delay the file starts with."""
+    return f"apply a delay of {progressive['start_delay_ms']:.0f} ms to the whole dub first"
+
+
 def describe_step(step: dict) -> str:
-    """One line saying what to do about a jump: where and how much to insert
-    into or cut from the dub, or, when it could not be located, between
-    which two windows it is.
+    """One line saying what to do about a jump, once the start delay and the
+    jumps before it are fixed: how much to insert into or cut from the dub,
+    and where. From then on the dub runs in step with the reference up to
+    the jump, so the point is given in reference time, with where it is in
+    the original dub after it. Without a located point, the two windows the
+    jump is between.
     """
     jump = step["jump_ms"]
     if "dub_sec" not in step:
-        before_ts = ms_to_timestamp(int(step["before_time_sec"] * 1000))
-        after_ts = ms_to_timestamp(int(step["after_time_sec"] * 1000))
         return (
-            f"{jump:+.0f} ms somewhere between {before_ts} and {after_ts} "
+            f"{jump:+.0f} ms somewhere between {_ts(step['before_time_sec'])} and "
+            f"{_ts(step['after_time_sec'])} "
             f"({step['before_delay_ms']:.0f} -> {step['after_delay_ms']:.0f} ms)"
         )
-    verb = "insert" if step["action"] == "insert" else "cut"
-    where = ms_to_timestamp(int(round(step["dub_sec"] * 1000)))
-    line = f"{verb} {abs(jump):.0f} ms {'into' if verb == 'insert' else 'from'} the dub at {where}"
+    if step["action"] == "insert":
+        what = f"insert {abs(jump):.0f} ms of silence"
+    else:
+        what = f"cut {abs(jump):.0f} ms"
+    line = f"{what} at {_ts(step['ref_sec'])} (original dub: {_ts(step['dub_sec'])})"
     if not step["exact"]:
-        first, last = (ms_to_timestamp(int(round(t * 1000))) for t in step["span_dub_sec"])
-        line += f" (approximate: anywhere between {first} and {last})"
+        first, last = step["span_ref_sec"]
+        line += f", approximate: anywhere between {_ts(first)} and {_ts(last)}"
     return line
 
 
@@ -225,12 +240,15 @@ def print_progressive_delay(progressive: dict) -> None:
         f" ### Found {len(steps)} localized jump(s) totaling "
         f"{progressive['total_jump_ms']:+.0f} ms -- not a constant-rate drift"
     )
-    print(" ### Recommendation: fix each point individually")
+    print(" ### Recommendation: fix each point individually, in order")
     print(" ###   (a global tempo change will not correct this)")
     print(
         " ### A positive jump means the dub lacks something the reference\n"
         " ### has (insert silence there); a negative one means the dub has\n"
-        " ### extra content (cut it there). Times are in the dub."
+        " ### extra content (cut it there). Times are in the reference,\n"
+        " ### where each point lands once the fixes before it are applied."
     )
+    if "start_delay_ms" in progressive:
+        print(f"    Start: {describe_start(progressive)}")
     for i, step in enumerate(steps, start=1):
         print(f"    #{i}: {describe_step(step)}")

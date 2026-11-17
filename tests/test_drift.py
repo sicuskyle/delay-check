@@ -240,41 +240,58 @@ class TestPrintProgressiveDelay:
         "before_delay_ms": 1000.0, "after_delay_ms": 3000.0, "jump_ms": 2000.0,
     }
 
+    def _located(self, **changes):
+        step = dict(
+            self._UNLOCATED, ref_sec=90.5, dub_sec=89.5, action="insert",
+            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6), exact=True,
+        )
+        step.update(changes)
+        return step
+
     def test_unlocated_jump_is_only_bracketed(self, capsys):
         print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._UNLOCATED]})
         out = capsys.readouterr().out
         assert "+2000 ms somewhere between 00:01:00.000 and 00:02:00.000" in out
         assert "(1000 -> 3000 ms)" in out
 
-    def test_located_positive_jump_says_where_to_insert(self, capsys):
-        step = dict(
-            self._UNLOCATED, ref_sec=90.5, dub_sec=89.5, action="insert",
-            span_dub_sec=(89.45, 89.6), exact=True,
-        )
-        print_progressive_delay({"total_jump_ms": 2000.0, "steps": [step]})
+    def test_start_delay_comes_first(self, capsys):
+        progressive = {
+            "start_delay_ms": 1685.0, "total_jump_ms": 2000.0, "steps": [self._located()],
+        }
+        print_progressive_delay(progressive)
         out = capsys.readouterr().out
-        assert "#1: insert 2000 ms into the dub at 00:01:29.500" in out
+        assert "Start: apply a delay of 1685 ms to the whole dub first" in out
+        assert out.index("Start:") < out.index("#1:")
+
+    def test_located_positive_jump_says_where_to_insert(self, capsys):
+        print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._located()]})
+        out = capsys.readouterr().out
+        # Reference time first: where it lands once the fixes before it are
+        # applied; then where it is in the untouched dub.
+        assert "#1: insert 2000 ms of silence at 00:01:30.500 (original dub: 00:01:29.500)" in out
         assert "approximate" not in out
 
     def test_located_negative_jump_says_where_to_cut(self, capsys):
-        step = dict(
-            self._UNLOCATED, after_delay_ms=-2000.0, jump_ms=-3000.0, ref_sec=90.5,
-            dub_sec=89.5, action="cut", span_dub_sec=(89.45, 89.6), exact=True,
-        )
+        step = self._located(after_delay_ms=-2000.0, jump_ms=-3000.0, action="cut")
         print_progressive_delay({"total_jump_ms": -3000.0, "steps": [step]})
-        assert "#1: cut 3000 ms from the dub at 00:01:29.500" in capsys.readouterr().out
+        assert "#1: cut 3000 ms at 00:01:30.500 (original dub: 00:01:29.500)" in capsys.readouterr().out
 
     def test_approximate_point_gives_its_span(self, capsys):
-        step = dict(
-            self._UNLOCATED, ref_sec=54.0, dub_sec=53.957, action="insert",
-            span_dub_sec=(53.666, 61.097), exact=False,
-        )
+        step = self._located(ref_sec=54.0, span_ref_sec=(53.7, 61.1), exact=False)
         print_progressive_delay({"total_jump_ms": 2000.0, "steps": [step]})
         out = capsys.readouterr().out
-        assert "(approximate: anywhere between 00:00:53.666 and 00:01:01.097)" in out
+        assert "approximate: anywhere between 00:00:53.700 and 00:01:01.100" in out
 
-    def test_explains_both_jump_directions(self, capsys):
+    def test_explains_both_jump_directions_and_the_order(self, capsys):
         print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._UNLOCATED]})
         out = capsys.readouterr().out
         assert "insert silence there" in out
         assert "cut it there" in out
+        assert "in order" in out
+
+
+class TestStartDelay:
+    def test_progressive_reports_the_delay_before_the_first_jump(self):
+        delays = [1666, 1666, 3668, 5670, 5668, 7673, 9672, 11692]
+        progressive = detect_progressive_delay(_segments_with_delays(delays))
+        assert progressive["start_delay_ms"] == 1666

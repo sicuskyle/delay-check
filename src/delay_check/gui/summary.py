@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
-from delay_check.drift import describe_step
+from delay_check.drift import describe_start, describe_step
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
@@ -55,8 +55,11 @@ def _progressive_lines(progressive: dict) -> list[str]:
         "(inserted or removed pauses, added or cut scenes). Fix each point "
         "individually; a fixed offset or a tempo change will not correct this.",
     ]
-    # What to do at each located jump. Steps that could not be located only
-    # have their window brackets, which belong to the Details window.
+    # What to do: the start delay, then each located jump in order. Steps
+    # that could not be located only have their window brackets, which
+    # belong to the Details window.
+    if "start_delay_ms" in progressive:
+        lines.append(f"Start: {describe_start(progressive)}.")
     lines += [
         f"Jump {i}: {describe_step(step)}."
         for i, step in enumerate(progressive["steps"], start=1)

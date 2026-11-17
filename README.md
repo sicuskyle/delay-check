@@ -264,14 +264,18 @@ When the first or last window measures nothing while the one next to it does, th
 A shortened or removed intro is located like any other jump (see Phase 3).
 
 ### Progressive delay
-Each jump comes with where to fix it, in dub time:
+The result gives the delay the file starts with and where to fix each jump, in order:
 
 ```
-    #1: insert 2005 ms into the dub at 00:08:33.889 (approximate: anywhere between 00:08:33.076 and 00:08:34.365)
-    #2: insert 2000 ms into the dub at 00:17:44.069
+    Start: apply a delay of 1685 ms to the whole dub first
+    #1: insert 2005 ms of silence at 00:08:35.574 (original dub: 00:08:33.889), approximate: anywhere between 00:08:34.761 and 00:08:36.050
+    #2: insert 2000 ms of silence at 00:17:47.759 (original dub: 00:17:44.069)
 ```
 
-A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there). "Approximate" means there was little shared sound around the point: it lies somewhere in the span given.
+- **Start** is applied first, like a constant delay.
+- Each jump is given in **reference time**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands. Where it is in the untouched dub follows in brackets.
+- A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there).
+- "Approximate" means there was little shared sound around the point: it lies somewhere in the span given.
 
 ### Windows slightly off
 With a constant delay, a window that measured up to 250 ms off while the windows on both sides agree is pointed out rather than breaking the verdict:
