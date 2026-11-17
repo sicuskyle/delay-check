@@ -82,24 +82,24 @@ class TestGetSamplePathSourceIdentity:
         ref_dir, dub_dir, cache = tmp_path / "ref", tmp_path / "dub", tmp_path / "cache"
         for folder in (ref_dir, dub_dir):
             folder.mkdir()
-            (folder / "101.mkv").write_bytes(b"x")
+            (folder / "episode.mkv").write_bytes(b"x")
 
-        ref = FileInfo(ref_dir / "101.mkv", "reference", cache)
-        dub = FileInfo(dub_dir / "101.mkv", "dubbed", cache)
+        ref = FileInfo(ref_dir / "episode.mkv", "reference", cache)
+        dub = FileInfo(dub_dir / "episode.mkv", "dubbed", cache)
 
         assert ref.get_sample_path(display_id=1) != dub.get_sample_path(display_id=1)
 
     def test_same_stem_with_different_extension_produces_different_path(self, tmp_path):
-        (tmp_path / "101.mkv").write_bytes(b"x")
-        (tmp_path / "101.mp4").write_bytes(b"x")
+        (tmp_path / "episode.mkv").write_bytes(b"x")
+        (tmp_path / "episode.mp4").write_bytes(b"x")
 
-        ref = FileInfo(tmp_path / "101.mkv", "reference", tmp_path)
-        dub = FileInfo(tmp_path / "101.mp4", "dubbed", tmp_path)
+        ref = FileInfo(tmp_path / "episode.mkv", "reference", tmp_path)
+        dub = FileInfo(tmp_path / "episode.mp4", "dubbed", tmp_path)
 
         assert ref.get_sample_path(display_id=1) != dub.get_sample_path(display_id=1)
 
     def test_replaced_file_produces_different_path(self, tmp_path):
-        source = tmp_path / "101.mkv"
+        source = tmp_path / "episode.mkv"
         source.write_bytes(b"first")
         before = FileInfo(source, "dubbed", tmp_path).get_sample_path(display_id=1)
 
@@ -109,7 +109,7 @@ class TestGetSamplePathSourceIdentity:
         assert before != after
 
     def test_unchanged_file_keeps_its_path(self, tmp_path):
-        source = tmp_path / "101.mkv"
+        source = tmp_path / "episode.mkv"
         source.write_bytes(b"x")
 
         first = FileInfo(source, "dubbed", tmp_path).get_sample_path(display_id=1)

@@ -86,8 +86,9 @@ class TestAnalyzeTimebaseDrift:
         assert drift["atempo"] == pytest.approx(1.0 / (1.0 + rate), rel=1e-4)
 
     def test_progressive_step_pattern_is_not_drift(self):
-        # Real case (101.DUB vs 101.REF): a constant initial delay plus 5
-        # localized ~2000ms jumps, not a continuous rate change. Even though
+        # Real case (an episode with pauses added to the dub): a constant
+        # initial delay plus 5 localized ~2000ms jumps, not a continuous rate
+        # change. Even though
         # a whole-file linear fit lands on a reasonably straight line, the
         # mix of flat and moving intervals must rule this out as drift --
         # see TestDetectProgressiveDelay for the positive detection side.

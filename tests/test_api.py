@@ -88,7 +88,7 @@ class TestEvaluate:
         assert result.drift["percent"] == pytest.approx(0.1, rel=0.01)
 
     def test_one_window_slightly_off_is_constant_and_pointed_out(self):
-        # Real case (OBS): 1:16:54 is dialogue only, no shared music or
+        # Real case (an in-sync film): 1:16:54 is dialogue only, no shared music or
         # effects, and lines up English and Spanish syllables 113 ms off.
         delays = [11, 11, 11, 10, 10, -102, 11, 11]
         scores = [89.9, 27.5, 66.6, 47.3, 35.8, 36.3, 40.5, 89.4]

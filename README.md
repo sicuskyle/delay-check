@@ -9,7 +9,10 @@ Tool to calculate the time offset (delay) between two audio files, ideal for syn
 - **Frame-rate conversion detection**: Recognizes 23.976/24/25 fps conversions, names them and gives the exact `atempo` plus the delay left after it
 - **Multi-window validation**: Analyzes delay consistency over time across evenly spaced windows, ignoring windows that measured nothing
 - **Trend tracking and wide search**: Follows the delay from window to window and searches up to 4 minutes around windows that do not fit, so recaps or removed intros are still found
+- **Jump localization**: For a stepped delay, gives the start delay and, for each jump, how much to insert or cut and where, located by alignment rather than by looking for silence
 - **Intro and ending check**: Points out when the first or last window does not match (a dubbed opening song, other credits)
+- **Odd windows pointed out**: A single window slightly off (a stretch with only dialogue) is reported for review instead of breaking a constant delay
+- **Symmetric**: Swapping reference and dubbed gives the mirrored answer
 - **Multi-format support**: Works with audio and video files
 - **Track selection**: Interactive handling of multiple audio tracks
 - **Flexible configuration**: All parameters adjustable via JSON
@@ -100,7 +103,7 @@ delay-check-gui
 python -m delay_check.gui
 ```
 
-Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the same button cancels it; closing the window cancels it too. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below (including the frame-rate conversion and a note when the intro or the ending does not match).
+Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the same button cancels it; closing the window cancels it too. The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each located jump for a progressive delay, and a note for a window slightly off or an intro or ending that does not match.
 
 After an analysis, **Details...** opens a separate window. At the top, the **Whole audio** section has its own one-row list (span, constant delay, confidence and correlated windows) and compares the two complete files; below it is the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried), and selecting one compares just that window. Either way the waveforms appear in the same place at the bottom, reference above dubbed. **Compare as is** shows them as they are in the files and **Compare with measured delay** shifts the dubbed audio by the delay: the window's own for a window, the constant delay for the whole audio (not offered when no constant delay was found). Scroll to zoom and drag to move; both waveforms move together.
 
