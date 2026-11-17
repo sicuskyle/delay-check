@@ -109,8 +109,8 @@ class TestDelayCheckOutcomes:
 
         assert result == -10
         out = capsys.readouterr().out
-        assert "first window (00:00:00.000 - 00:01:00.000) does not match" in out
-        assert "intro likely differs" in out
+        assert "intro (00:00:00.000 - 00:01:00.000) does not match" in out
+        assert "likely differs" in out
 
     @pytest.mark.asyncio
     async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):

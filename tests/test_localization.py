@@ -3,8 +3,8 @@ import pytest
 import soundfile as sf
 
 from delay_check.localization import (
-    _read, _with_silence, locate_step, locate_steps, switch_scores, switch_span,
-    uninformative_span,
+    _Files, _read, _with_silence, edge_matches, locate_step, locate_steps, switch_scores,
+    switch_span, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -194,3 +194,55 @@ class TestLocateStep:
 
         with pytest.raises(AnalysisCancelled):
             await locate_steps(ref, dub, {"steps": [_step(-500)]}, should_stop=lambda: True)
+
+
+class TestEdgeMatches:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @pytest.mark.asyncio
+    async def test_same_ending_matches(self, tmp_path):
+        programme = _programme(120.0)
+        files = self._files(tmp_path, programme, programme)
+
+        matches, (start, end) = await edge_matches(files, "end", 0.0)
+
+        assert matches
+        assert (start, end) == pytest.approx((100.0, 120.0), abs=0.01)
+
+    @pytest.mark.asyncio
+    async def test_ending_replaced_for_less_than_a_window(self, tmp_path):
+        # The last 30 s differ: a window over the last minute still matches
+        # on its first half, the outermost probe does not.
+        programme = _programme(120.0)
+        dub = np.r_[programme[: 90 * SR], _programme(30.0, seed=7)]
+        files = self._files(tmp_path, programme, dub)
+
+        matches, _ = await edge_matches(files, "end", 0.0)
+
+        assert not matches
+
+    @pytest.mark.asyncio
+    async def test_probes_where_both_files_have_content(self, tmp_path):
+        # The dub starts 5 s into the reference (delay +5000): the start is
+        # probed from there, not over the 5 s only the reference has.
+        programme = _programme(120.0)
+        files = self._files(tmp_path, programme, programme[5 * SR:])
+
+        matches, (start, _) = await edge_matches(files, "start", 5000.0)
+
+        assert matches
+        assert start == pytest.approx(5.0)
+
+    @pytest.mark.asyncio
+    async def test_silence_on_both_sides_tells_nothing(self, tmp_path):
+        programme = _programme(120.0)
+        silent_end = np.r_[programme[: 90 * SR], np.zeros(30 * SR, dtype=np.float32)]
+        files = self._files(tmp_path, silent_end, silent_end.copy())
+
+        matches, _ = await edge_matches(files, "end", 0.0)
+
+        assert matches

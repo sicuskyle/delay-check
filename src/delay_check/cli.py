@@ -171,8 +171,8 @@ def _report_unmatched_edges(result) -> None:
             f"{ms_to_timestamp(sec_to_ms(edge['end_sec']))}"
         )
         print(
-            f"\n Note: the {'first' if edge['edge'] == 'start' else 'last'} window ({span}) "
-            f"does not match: the {part} likely differs between the files.\n"
+            f"\n Note: the {part} ({span}) does not match: it likely differs "
+            f"between the files.\n"
             f" The result above does not cover it; check the {part} by hand."
         )
 

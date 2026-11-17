@@ -332,6 +332,50 @@ class TestRun:
 
         monkeypatch.setattr(api, "measure", fake_measure)
         monkeypatch.setattr(api, "locate_steps", locate)
+        monkeypatch.setattr(api, "_Files", lambda ref, dub: None)
+
+        async def edges_match(files, edge, delay_ms):
+            return True, (0.0, 20.0)
+
+        monkeypatch.setattr(api, "edge_matches", edges_match)
+
+    @pytest.mark.asyncio
+    async def test_an_ending_that_differs_inside_a_matching_window_is_noted(
+        self, monkeypatch
+    ):
+        constant = [dict(s, Delay=120) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+        probed = []
+
+        async def ending_differs(files, edge, delay_ms):
+            probed.append((edge, delay_ms))
+            return edge == "start", (7000.0, 7020.0)
+
+        monkeypatch.setattr(api, "edge_matches", ending_differs)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.CONSTANT
+        assert probed == [("start", 120), ("end", 120)]
+        assert result.unmatched_edges == [{"edge": "end", "start_sec": 7000.0, "end_sec": 7020.0}]
+
+    @pytest.mark.asyncio
+    async def test_an_edge_window_that_measured_nothing_is_not_probed(self, monkeypatch):
+        segments = [dict(s, Delay=120) for s in self._STEPPED]
+        segments[-1] = dict(segments[-1], Delay=55555, Score=3.0)
+        self._patch(monkeypatch, segments, None)
+        probed = []
+
+        async def record(files, edge, delay_ms):
+            probed.append(edge)
+            return True, (0.0, 20.0)
+
+        monkeypatch.setattr(api, "edge_matches", record)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert probed == ["start"]
+        assert [edge["edge"] for edge in result.unmatched_edges] == ["end"]
 
     @pytest.mark.asyncio
     async def test_progressive_jumps_are_located(self, monkeypatch):

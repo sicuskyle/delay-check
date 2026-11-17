@@ -163,6 +163,29 @@ async def _classify(files, center, delay_a, delay_b, low, high):
     return None, center
 
 
+async def edge_matches(files: _Files, edge: str, delay_ms: float) -> tuple[bool, tuple]:
+    """Whether the outermost PROBE_SEC both files have content in, at the
+    start or the end ("start"/"end"), matches delay_ms. Returns (matches,
+    (start_sec, end_sec)) with the probe's place in the reference.
+
+    The analysis windows can miss an intro or ending that differs when it
+    covers only part of the window at the edge: the rest still matches.
+    Silence on both sides counts as a match: there is nothing to tell.
+    """
+    first = max(0.0, delay_ms / 1000)
+    last = min(files.ref_sec, files.dub_sec + delay_ms / 1000)
+    start = first if edge == "start" else last - PROBE_SEC
+    span = (start, start + PROBE_SEC)
+    if last - first < PROBE_SEC:
+        return True, span
+    ref_db = _levels(files.ref_audio(start, PROBE_SEC), files.hop)
+    dub_db = _levels(files.dub_audio(start - delay_ms / 1000, PROBE_SEC), files.hop)
+    if np.median(ref_db) < SILENT_DBFS and np.median(dub_db) < SILENT_DBFS:
+        return True, span
+    side = await _probe(files, start + PROBE_SEC / 2, delay_ms, delay_ms)
+    return side is not None, span
+
+
 def _normalized_frames(audio: np.ndarray, sr: int, stretch: float = 1.0) -> np.ndarray:
     """MFCC frames, stretched along time by `stretch` (see stretch_frames),
     each coefficient z-scored over the stretch, then each frame scaled to

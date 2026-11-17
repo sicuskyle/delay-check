@@ -10,7 +10,7 @@ Tool to calculate the time offset (delay) between two audio files, ideal for syn
 - **Multi-window validation**: Analyzes delay consistency over time across evenly spaced windows (at least 8, and at most 5 minutes apart), ignoring windows that measured nothing
 - **Trend tracking and wide search**: Follows the delay from window to window and searches up to 4 minutes around windows that do not fit, so recaps or removed intros are still found
 - **Jump localization**: For a stepped delay, gives the start delay and, for each jump, how much to insert or cut and where, located by alignment rather than by looking for silence
-- **Intro and ending check**: Points out when the first or last window does not match (a dubbed opening song, other credits)
+- **Intro and ending check**: Points out when the intro or the ending does not match (a dubbed opening song, other credits), even when it covers only part of the window at the edge
 - **Odd windows pointed out**: A single window slightly off (a stretch with only dialogue) is reported for review instead of breaking a constant delay
 - **Symmetric**: Swapping reference and dubbed gives the mirrored answer
 - **Multi-format support**: Works with audio and video files
@@ -165,7 +165,7 @@ It needs the real media, so it is not part of the test suite or CI, and `tools/r
 - constant offsets (+350, -1250, +4000 ms)
 - frame-rate conversions (23.976 -> 25, 24 -> 25, 25 -> 23.976, 23.976 -> 24), and one with 1 s of silence added on top
 - jumps (one of 200 ms, one of 1000 ms, several mixed)
-- intros and endings: a 5 s logo, a 75 s recap, a replaced opening, an opening cut by 20 s, a 90 s opening removed, replaced end credits
+- intros and endings: a 5 s logo, a 75 s recap, a replaced opening, an opening cut by 20 s, a 90 s opening removed, replaced end credits (to the end of the file, and followed by content both share)
 - unrelated audio
 
 ```bash
@@ -277,9 +277,13 @@ Intros and endings are where the two tracks most often differ. How each case com
 When the first or last window measures nothing while the one next to it does, the tool adds:
 
 ```
- Note: the first window (00:00:00.000 - 00:01:00.000) does not match: the intro likely differs between the files.
+ Note: the intro (00:00:00.000 - 00:01:00.000) does not match: it likely differs between the files.
  The result above does not cover it; check the intro by hand.
 ```
+
+A window over different credits shorter than itself can still match on the rest. So when the edge window does measure, the outermost 20 s both files have content in are also probed at that window's delay; if they do not match (and are not silent on both sides), the same note is given for those 20 s. This is not done on top of a frame-rate conversion.
+
+Different content that does not reach the edge (other credits followed by a scene both files share) is not pointed out: a minute that does not match in the middle of the file looks just like a stretch with only dialogue, which on real pairs runs up to two minutes.
 
 A shortened or removed intro is located like any other jump (see Phase 3).
 

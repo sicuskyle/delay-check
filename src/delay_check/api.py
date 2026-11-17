@@ -14,7 +14,7 @@ from delay_check.drift import (
     KNOWN_CONVERSIONS, analyze_timebase_drift, detect_progressive_delay, drift_from_fit,
 )
 from delay_check.fileinfo import FileInfo
-from delay_check.localization import locate_steps
+from delay_check.localization import _Files, edge_matches, locate_steps
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
 from delay_check.windowing import segment_delays
@@ -87,7 +87,9 @@ def _unmatched_edges(segment_results: list[dict]) -> list[dict]:
     """The first and last windows, when they measured nothing although the
     windows next to them did. Intros and endings are where the two tracks
     most often differ in content (a dubbed opening song, other credits), and
-    the verdict then only covers what is in between.
+    the verdict then only covers what is in between. When the edge window
+    did measure, run() still checks its outermost stretch (see
+    _check_edge_probes).
     """
     if len(segment_results) < MIN_RELIABLE_WINDOWS:
         return []
@@ -270,6 +272,31 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     return result
 
 
+async def _check_edge_probes(ref_sample, dub_sample, result: AnalysisResult) -> None:
+    """Adds to result.unmatched_edges an intro or ending that differs but
+    left the edge window still matching: shorter than a window, or with
+    the same content right after it. The outermost stretch is probed at
+    the edge window's delay (see localization.edge_matches).
+
+    Not for a frame-rate conversion (the windows' delays then include the
+    speed difference) nor without a verdict to cover.
+    """
+    if result.verdict in (Verdict.UNRELATED, Verdict.DRIFT):
+        return
+    ordered = sorted(result.segments, key=lambda s: s["StartSec"])
+    if not ordered:
+        return
+    files = _Files(ref_sample, dub_sample)
+    flagged = {edge["edge"] for edge in result.unmatched_edges}
+    for name, window in (("start", ordered[0]), ("end", ordered[-1])):
+        if name in flagged or not window["Reliable"]:
+            continue
+        matches, (start, end) = await edge_matches(files, name, window["Delay"])
+        if not matches:
+            result.unmatched_edges.append({"edge": name, "start_sec": start, "end_sec": end})
+    result.unmatched_edges.sort(key=lambda edge: edge["edge"] != "start")
+
+
 async def measure(
     ref_sample: Path,
     dub_sample: Path,
@@ -313,6 +340,10 @@ async def run(
             # The verdict stands without the exact points; the steps keep
             # their window brackets.
             logging.error(f"Could not locate the jumps: {e}")
+    try:
+        await _check_edge_probes(ref_sample, dub_sample, result)
+    except AudioProcessingError as e:
+        logging.error(f"Could not check the intro and ending: {e}")
     return result
 
 

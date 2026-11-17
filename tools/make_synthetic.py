@@ -82,17 +82,23 @@ CASES += [
     ("intro_cut_20s", "progressive", [(40, -20000)], None),
     # Cold open, then the whole opening removed from the dub.
     ("intro_removed_90s", "progressive", [(60, -90000)], None),
-    # Different end credits, same length.
+    # Different end credits, same length, followed by 35 s both files share
+    # (on a pair about 51:25 long, like the one the corpus is built from).
     ("outro_replaced_60s", "constant", [(2990, -60000), (2990, 60000, FOREIGN)], None),
+    # Different end credits up to the end of the file, shorter than a
+    # window: the last window still matches on what comes before them.
+    ("outro_replaced_40s", "constant", [(3045, -40000), (3045, 40000, FOREIGN)], None),
 ]
 
 # Which edges the analysis should report as not matching. Only checked for
-# the cases listed; the replaced ending is left out because the last window
-# only half overlaps it.
+# the cases listed. outro_replaced_60s is left out: with the same content
+# right after the credits, its ending matches, and 60 s that do not match in
+# the middle look just like a stretch with only dialogue.
 UNMATCHED_EDGES = {
     "intro_logo_5s": [],
     "intro_recap_75s": [],
     "intro_replaced_90s": ["start"],
+    "outro_replaced_40s": ["end"],
 }
 
 
