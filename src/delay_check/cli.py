@@ -143,6 +143,20 @@ def _report_result(result, dub_file_info: FileInfo):
     return None
 
 
+def _report_isolated_windows(result) -> None:
+    for window in result.isolated_windows:
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(window['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(window['end_sec']))}"
+        )
+        print(
+            f"\n Note: the window {span} measured {window['delay_ms']} ms "
+            f"({window['off_by_ms']:+d} ms off) while the windows on both sides agree.\n"
+            " Usually a stretch with little shared sound (dialogue only, silence);\n"
+            " check that part by hand."
+        )
+
+
 def _report_unmatched_edges(result) -> None:
     for edge in result.unmatched_edges:
         part = "intro" if edge["edge"] == "start" else "ending"
@@ -181,6 +195,7 @@ async def delay_check():
 
         result = evaluate(segment_results, speed)
         delay = _report_result(result, dub_file_info)
+        _report_isolated_windows(result)
         _report_unmatched_edges(result)
         return delay
 

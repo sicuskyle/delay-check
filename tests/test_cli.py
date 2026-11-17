@@ -117,6 +117,23 @@ class TestDelayCheckOutcomes:
         assert "intro likely differs" in out
 
     @pytest.mark.asyncio
+    async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=11,
+            correlated_delays=[11] * 7, confidence_percent=100.0,
+            isolated_windows=[{
+                "start_sec": 4614.08, "end_sec": 4674.08, "delay_ms": -102, "off_by_ms": -113,
+            }],
+        )
+
+        result = await cli.delay_check()
+
+        assert result == 11
+        out = capsys.readouterr().out
+        assert "the window 01:16:54.080 - 01:17:54.080 measured -102 ms (-113 ms off)" in out
+        assert "dialogue only" in out
+
+    @pytest.mark.asyncio
     async def test_unrelated_returns_none(self, monkeypatch, capsys):
         _patch_pipeline(monkeypatch, Verdict.UNRELATED)
 

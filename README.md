@@ -188,7 +188,7 @@ A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower, w
 1. **Reliable windows**: a window counts when its score clears `confidence_threshold`, or when another window landed on the same delay (within 25 ms). Unrelated audio puts each window's peak somewhere random, so windows that are neither are left out of everything below.
 2. **Drift** if a frame-rate conversion was found in Phase 0. The delays are fitted to a line for the exact speed, `atempo` and the delay left after it.
 3. **Unrelated** if fewer than 3 windows are reliable.
-4. **Constant** if all reliable windows are within 100 ms of their median, they are at least half of the windows, and the confidence score reaches `constant_confidence_percent`.
+4. **Constant** if all reliable windows are within 100 ms of their median, they are at least half of the windows, and the confidence score reaches `constant_confidence_percent`. A single window up to 250 ms off, with the windows on both sides agreeing, does not prevent it; it is reported for review instead (a stretch with only dialogue and no shared music or effects can line up the two languages' syllables 100-200 ms off).
 5. **Drift** (small, no conversion) if the reliable windows lie on a line, each one within 100 ms of it, the line moves by more than 100 ms across the file, and every interval moves by what the slope predicts.
 6. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
 7. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
@@ -253,6 +253,18 @@ When the first or last window measures nothing while the one next to it does, th
 ```
 
 The jump in a shortened or removed intro is only bracketed between two windows, minutes apart; its exact position has to be found by hand.
+
+### Windows slightly off
+With a constant delay, a window that measured up to 250 ms off while the windows on both sides agree is pointed out rather than breaking the verdict:
+
+```
+ Note: the window 01:16:54.080 - 01:17:54.080 measured -102 ms (-113 ms off) while the windows on both sides agree.
+ Usually a stretch with little shared sound (dialogue only, silence);
+ check that part by hand.
+```
+
+### Swapping reference and dubbed
+The analysis is symmetric: swapping the two files gives every delay and jump with the opposite sign and the frame-rate conversion the other way round (`23.976 -> 24 fps` becomes `24 -> 23.976 fps`). The regression corpus checks this for every case marked `"both_ways": true`.
 
 ## Troubleshooting
 

@@ -87,6 +87,31 @@ class TestEvaluate:
         assert result.verdict is Verdict.DRIFT
         assert result.drift["percent"] == pytest.approx(0.1, rel=0.01)
 
+    def test_one_window_slightly_off_is_constant_and_pointed_out(self):
+        # Real case (OBS): 1:16:54 is dialogue only, no shared music or
+        # effects, and lines up English and Spanish syllables 113 ms off.
+        delays = [11, 11, 11, 10, 10, -102, 11, 11]
+        scores = [89.9, 27.5, 66.6, 47.3, 35.8, 36.3, 40.5, 89.4]
+
+        result = _verdict(delays, scores)
+
+        assert result.verdict is Verdict.CONSTANT
+        assert result.delay_ms == 11
+        assert result.out_of_sync == []
+        [window] = result.isolated_windows
+        assert window["delay_ms"] == -102
+        assert window["off_by_ms"] == -113
+        assert window["start_sec"] == _STARTS[5]
+
+    def test_constant_without_odd_windows_points_out_none(self):
+        assert _verdict([120] * 8).isolated_windows == []
+
+    def test_a_slightly_off_window_at_the_edge_is_not_set_aside(self):
+        # Only one neighbour: no way to tell it apart from a jump at the end.
+        result = _verdict([11, 11, 11, 11, 11, 11, 11, -102])
+
+        assert result.verdict is not Verdict.CONSTANT
+
     def test_one_window_leaving_the_delay_is_not_constant(self):
         result = _verdict([500, 500, 500, 1800, 500, 500, 500, 500])
 

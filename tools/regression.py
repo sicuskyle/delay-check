@@ -7,6 +7,9 @@ is not part of the test suite or CI.
 
 The manifest defaults to tools/regression_cases.json (not versioned: it
 holds paths on your machine). See tools/regression_cases.example.json.
+
+A case with "both_ways": true is also run with reference and dubbed
+swapped, and that run must give the mirrored answer (see swapped()).
 """
 import asyncio
 import json
@@ -85,6 +88,35 @@ def run_case(case: dict) -> tuple[str, str]:
     return "PASS", found
 
 
+def _invert_conversion(label: str) -> str:
+    """"23.976 -> 25 fps" becomes "25 -> 23.976 fps"."""
+    source, target = label.removesuffix(" fps").split(" -> ")
+    return f"{target} -> {source} fps"
+
+
+def swapped(case: dict) -> dict:
+    """The same case with reference and dubbed swapped, and what the result
+    should then be: every delay and jump with the opposite sign, the
+    conversion the other way round. The verdict and the unmatched edges do
+    not change. The drift percent is left out: it is measured against the
+    other file, so its value changes slightly.
+    """
+    mirror = dict(case)
+    mirror["name"] = f"{case['name']} (swapped)"
+    mirror["reference"], mirror["dubbed"] = case["dubbed"], case["reference"]
+    mirror["reference_track"] = case.get("dubbed_track", 1)
+    mirror["dubbed_track"] = case.get("reference_track", 1)
+    if "delay_ms" in case:
+        mirror["delay_ms"] = -case["delay_ms"]
+    if "steps_ms" in case:
+        mirror["steps_ms"] = [-step for step in case["steps_ms"]]
+    if "conversion" in case:
+        mirror["conversion"] = _invert_conversion(case["conversion"])
+    mirror.pop("drift_percent", None)
+    mirror.pop("both_ways", None)
+    return mirror
+
+
 def main() -> int:
     manifest = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_MANIFEST
     if not manifest.is_file():
@@ -92,7 +124,12 @@ def main() -> int:
         print("Copy tools/regression_cases.example.json to that path and edit it.")
         return 2
 
-    cases = json.loads(manifest.read_text(encoding="utf-8"))["cases"]
+    cases = []
+    for case in json.loads(manifest.read_text(encoding="utf-8"))["cases"]:
+        cases.append(case)
+        # Swapping reference and dubbed must give the mirrored answer.
+        if case.get("both_ways"):
+            cases.append(swapped(case))
 
     initialize()
     set_console_output(False)

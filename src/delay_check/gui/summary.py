@@ -90,9 +90,19 @@ def _edge_lines(result: AnalysisResult) -> list[str]:
     return lines
 
 
+def _isolated_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"The window {ms_to_timestamp(sec_to_ms(window['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(window['end_sec']))} measured {window['delay_ms']} ms "
+        f"({window['off_by_ms']:+d} ms off) while the windows on both sides agree: usually "
+        "a stretch with little shared sound (dialogue only, silence). Check it by hand."
+        for window in result.isolated_windows
+    ]
+
+
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
-    summary.details += _edge_lines(result)
+    summary.details += _isolated_lines(result) + _edge_lines(result)
     return summary
 
 

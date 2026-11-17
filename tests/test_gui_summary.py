@@ -105,6 +105,18 @@ class TestDescribe:
         assert _tags(summary) == [NOT_CONSTANT, DETECTED, NOT_DETECTED]
         assert "Review the audio files visually" not in _text(summary)
 
+    def test_window_slightly_off_is_pointed_out(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=11,
+            correlated_delays=[11], confidence_percent=100.0,
+            isolated_windows=[{
+                "start_sec": 4614.08, "end_sec": 4674.08, "delay_ms": -102, "off_by_ms": -113,
+            }],
+        ))
+
+        assert summary.ok
+        assert "measured -102 ms (-113 ms off)" in _text(summary)
+
     def test_unmatched_intro_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,

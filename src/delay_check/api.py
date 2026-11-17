@@ -34,6 +34,14 @@ MIN_RELIABLE_WINDOWS = 3
 # A constant delay has to be seen in at least this fraction of the windows.
 MIN_CONSTANT_COVERAGE = 0.5
 
+# A single window may leave an otherwise constant delay by up to this much
+# (when the windows on both sides agree) without changing the verdict; it is
+# reported for review instead. Seen on real material: a stretch with only
+# dialogue and no shared music or effects, where the correlation lines up
+# English syllables with Spanish ones and lands 100-230 ms off. A scene that
+# really differs moves the delay by seconds and still makes it not constant.
+ISOLATED_MAX_MS = 250
+
 
 @dataclass
 class AnalysisResult:
@@ -54,6 +62,9 @@ class AnalysisResult:
     # The first and/or last window when they measured nothing while the rest
     # did: the intro or the ending likely differs between the two files.
     unmatched_edges: list[dict] = field(default_factory=list)
+    # With a constant verdict, single windows that left the delay slightly
+    # while their neighbours agreed (see ISOLATED_MAX_MS): worth a look.
+    isolated_windows: list[dict] = field(default_factory=list)
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -84,6 +95,45 @@ def _unmatched_edges(segment_results: list[dict]) -> list[dict]:
         if not edge["Reliable"] and neighbour["Reliable"]:
             edges.append({"edge": name, "start_sec": edge["StartSec"], "end_sec": edge["EndSec"]})
     return edges
+
+
+def _small_isolated(reliable: list[dict], tolerance_ms: float) -> list[dict]:
+    """Windows that leave the delay by more than tolerance_ms but at most
+    ISOLATED_MAX_MS, while the windows on both sides agree with each other.
+    """
+    ordered = sorted(reliable, key=lambda s: s["StartSec"])
+    isolated = []
+    for before, window, after in zip(ordered, ordered[1:], ordered[2:]):
+        neighbours = (before["Delay"] + after["Delay"]) / 2
+        off_by = abs(window["Delay"] - neighbours)
+        if (
+            abs(before["Delay"] - after["Delay"]) <= tolerance_ms
+            and abs(window["Delay"] - before["Delay"]) > tolerance_ms
+            and abs(window["Delay"] - after["Delay"]) > tolerance_ms
+            and off_by <= ISOLATED_MAX_MS
+        ):
+            isolated.append(window)
+    return isolated
+
+
+def _constant_delay(
+    reliable: list[dict], total_windows: int, config
+) -> tuple[int, float, list[dict], bool]:
+    """(median, confidence, out_of_sync, holds): the median comes from the
+    largest cluster of agreeing windows; holds says whether they make one
+    constant delay.
+    """
+    tolerance = config.drift_tolerance
+    delays = [s["Delay"] for s in reliable]
+    cluster = _largest_agreement_cluster(delays, tolerance["excellent"])
+    median = int(round(statistics.median(cluster)))
+    confidence, out_of_sync = calculate_confidence(delays, anchor=median)
+    holds = (
+        not out_of_sync
+        and len(reliable) / total_windows >= MIN_CONSTANT_COVERAGE
+        and confidence >= config.constant_confidence_percent
+    )
+    return median, confidence, out_of_sync, holds
 
 
 def evaluate(segment_results: list[dict], speed: dict | None = None) -> AnalysisResult:
@@ -118,21 +168,31 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     if len(reliable) < MIN_RELIABLE_WINDOWS:
         return result
 
-    delays = [s["Delay"] for s in reliable]
-    cluster = _largest_agreement_cluster(delays, tolerance["excellent"])
-    result.median_delay_ms = int(round(statistics.median(cluster)))
-    result.confidence_percent, result.out_of_sync = calculate_confidence(
-        delays, anchor=result.median_delay_ms
-    )
-
-    coverage = len(reliable) / len(segment_results)
-    if (
-        not result.out_of_sync
-        and coverage >= MIN_CONSTANT_COVERAGE
-        and result.confidence_percent >= config.constant_confidence_percent
-    ):
+    total = len(segment_results)
+    (result.median_delay_ms, result.confidence_percent,
+     result.out_of_sync, holds) = _constant_delay(reliable, total, config)
+    if holds:
         result.verdict = Verdict.CONSTANT
         return result
+
+    # Constant except for single windows slightly off: still constant, with
+    # those windows pointed out.
+    isolated = _small_isolated(reliable, tolerance["poor"])
+    if isolated:
+        steady = [s for s in reliable if s not in isolated]
+        median, confidence, out_of_sync, holds = _constant_delay(steady, total, config)
+        if holds:
+            result.verdict = Verdict.CONSTANT
+            result.median_delay_ms, result.confidence_percent = median, confidence
+            result.out_of_sync = out_of_sync
+            result.isolated_windows = [
+                {
+                    "start_sec": s["StartSec"], "end_sec": s["EndSec"],
+                    "delay_ms": s["Delay"], "off_by_ms": s["Delay"] - median,
+                }
+                for s in isolated
+            ]
+            return result
 
     result.drift = analyze_timebase_drift(reliable, tolerance["poor"])
     if result.drift is not None:
