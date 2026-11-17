@@ -324,16 +324,18 @@ class TestRun:
         for s, d in zip(_STARTS, [0, 0, 0, 0, 2000, 2000, 2000, 2000])
     ]
 
-    def _patch(self, monkeypatch, segments, locate):
+    def _patch(self, monkeypatch, segments, locate, speed=None):
+        speed = speed or {"ratio": 1.0, "label": None, "scores": {}}
+
         async def fake_measure(ref_sample, dub_sample, on_window=None, should_stop=None):
-            return [dict(s) for s in segments], {"ratio": 1.0, "label": None, "scores": {}}
+            return [dict(s) for s in segments], speed
 
         monkeypatch.setattr(api, "measure", fake_measure)
         monkeypatch.setattr(api, "locate_steps", locate)
 
     @pytest.mark.asyncio
     async def test_progressive_jumps_are_located(self, monkeypatch):
-        async def fake_locate(ref, dub, progressive, should_stop=None):
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
             return [dict(step, dub_sec=3500.0, action="insert") for step in progressive["steps"]]
 
         self._patch(monkeypatch, self._STEPPED, fake_locate)
@@ -344,8 +346,32 @@ class TestRun:
         assert result.progressive["steps"][0]["dub_sec"] == 3500.0
 
     @pytest.mark.asyncio
+    async def test_jumps_on_top_of_a_conversion_are_located_at_its_speed(self, monkeypatch):
+        ratio = 25 / 24
+        seen = {}
+
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
+            seen["ratio"] = ratio
+            return [dict(step, dub_sec=3500.0, action="cut") for step in progressive["steps"]]
+
+        # The conversion's own drift, plus 1 s the dub has extra halfway.
+        segments = [
+            dict(s, Delay=round((s["StartSec"] + 30) * (1 - 1 / ratio) * 1000)
+                 - (1000 if s["StartSec"] > 3500 else 0))
+            for s in self._STEPPED
+        ]
+        speed = {"ratio": ratio, "label": "25/24", "scores": {}}
+        self._patch(monkeypatch, segments, fake_locate, speed)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.DRIFT
+        assert seen["ratio"] == pytest.approx(ratio)
+        assert result.progressive["steps"][0]["dub_sec"] == 3500.0
+
+    @pytest.mark.asyncio
     async def test_a_failed_location_keeps_the_verdict_and_the_brackets(self, monkeypatch):
-        async def failing_locate(ref, dub, progressive, should_stop=None):
+        async def failing_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
             raise AudioProcessingError("boom")
 
         self._patch(monkeypatch, self._STEPPED, failing_locate)

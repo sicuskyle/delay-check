@@ -300,10 +300,14 @@ async def run(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop
     )
     result = evaluate(segments, speed)
-    if result.verdict is Verdict.PROGRESSIVE:
+    if result.progressive is not None and result.verdict in (Verdict.PROGRESSIVE, Verdict.DRIFT):
+        # Jumps on top of a frame-rate conversion are located on the dub
+        # with its tempo corrected.
+        ratio = result.drift["ratio"] if result.verdict is Verdict.DRIFT else 1.0
         try:
             result.progressive["steps"] = await locate_steps(
-                ref_sample, dub_sample, result.progressive, should_stop=should_stop
+                ref_sample, dub_sample, result.progressive, should_stop=should_stop,
+                ratio=ratio,
             )
         except AudioProcessingError as e:
             # The verdict stands without the exact points; the steps keep

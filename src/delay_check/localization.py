@@ -22,13 +22,20 @@ Sign convention (same as the analysis): delay = reference time - dub time.
 A positive jump means the dub lacks what the reference has from that point
 for jump ms: insert that much into the dub there. A negative jump means the
 dub has |jump| ms the reference does not: cut it from the dub there.
+
+On top of a frame-rate conversion the dub plays `ratio` times faster, and
+the jumps' delays are those of the dub once its tempo is corrected (see
+api._conversion_drift). The dub is then read on that corrected time scale:
+corrected time u is u / ratio in the file, and its features are stretched
+by ratio, as the analysis windows do. Everything else works as without a
+conversion.
 """
 import librosa
 import numpy as np
 
 from delay_check.commons import AnalysisCancelled
 from delay_check.config import get_config
-from delay_check.fgp import compute_fingerprint, find_offset_fgp
+from delay_check.fgp import compute_fingerprint, find_offset_fgp, stretch_frames
 from delay_check.utils import load_audio_sf, get_duration, ms_to_seconds
 from delay_check.windowing import _window_delay_ms
 
@@ -88,19 +95,33 @@ def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int)
 
 
 class _Files:
-    def __init__(self, ref_sample, dub_sample):
+    """The two samples. The dub is addressed on its corrected time scale
+    (see the module docstring): dub_sec is its length there, and
+    dub_audio(start, duration) is what plays between those corrected times,
+    still at the file's own speed (ratio times shorter).
+    """
+
+    def __init__(self, ref_sample, dub_sample, ratio: float = 1.0):
         config = get_config()
         self.ref, self.dub = ref_sample, dub_sample
+        self.ratio = ratio
         self.sr = config.sample_rate
         self.hop = config.mfcc_settings["hop_length"]
         self.ref_sec = ms_to_seconds(get_duration(ref_sample))
-        self.dub_sec = ms_to_seconds(get_duration(dub_sample))
+        self.file_dub_sec = ms_to_seconds(get_duration(dub_sample))
+        self.dub_sec = self.file_dub_sec * ratio
 
     def ref_audio(self, start, duration):
         return _read(self.ref, start, duration, self.ref_sec, self.sr)
 
     def dub_audio(self, start, duration):
-        return _read(self.dub, start, duration, self.dub_sec, self.sr)
+        return _read(
+            self.dub, start / self.ratio, duration / self.ratio, self.file_dub_sec, self.sr
+        )
+
+    def to_file_dub(self, corrected_sec: float) -> float:
+        """A corrected dub time, in the dub file as it is."""
+        return corrected_sec / self.ratio
 
 
 async def _probe(files: _Files, center: float, delay_a: float, delay_b: float):
@@ -114,8 +135,10 @@ async def _probe(files: _Files, center: float, delay_a: float, delay_b: float):
     dub_len = PROBE_SEC + (high - low) / 1000 + 2 * margin
     lag_ms, score = await find_offset_fgp(
         files.ref_audio(ref_start, PROBE_SEC), files.dub_audio(dub_start, dub_len),
-        verbose=False, min_overlap_fraction=0.9,
+        verbose=False, min_overlap_fraction=0.9, dub_stretch=files.ratio,
     )
+    # The lag is on the reference's time scale, like the corrected dub's, so
+    # the delay follows as if there were no conversion.
     measured = _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0)
     if score < get_config().confidence_threshold:
         return None
@@ -140,11 +163,12 @@ async def _classify(files, center, delay_a, delay_b, low, high):
     return None, center
 
 
-def _normalized_frames(audio: np.ndarray, sr: int) -> np.ndarray:
-    """MFCC frames, each coefficient z-scored over the stretch, then each
-    frame scaled to unit length, so a dot product is a cosine similarity.
+def _normalized_frames(audio: np.ndarray, sr: int, stretch: float = 1.0) -> np.ndarray:
+    """MFCC frames, stretched along time by `stretch` (see stretch_frames),
+    each coefficient z-scored over the stretch, then each frame scaled to
+    unit length, so a dot product is a cosine similarity.
     """
-    mfcc = compute_fingerprint(audio, sr)
+    mfcc = stretch_frames(compute_fingerprint(audio, sr), stretch)
     mfcc = (mfcc - mfcc.mean(axis=1, keepdims=True)) / (mfcc.std(axis=1, keepdims=True) + 1e-10)
     norms = np.linalg.norm(mfcc, axis=0, keepdims=True)
     return mfcc / (norms + 1e-10)
@@ -154,10 +178,11 @@ def _inside(times: np.ndarray, file_sec: float) -> np.ndarray:
     return (times >= 0) & (times <= file_sec)
 
 
-def _levels(audio: np.ndarray, hop: int) -> np.ndarray:
-    """Level (dBFS) of each MFCC frame (same framing as compute_fingerprint)."""
-    rms = librosa.feature.rms(y=audio, hop_length=hop)[0]
-    return 20 * np.log10(rms + 1e-10)
+def _levels(audio: np.ndarray, hop: int, stretch: float = 1.0) -> np.ndarray:
+    """Level (dBFS) of each MFCC frame (same framing as compute_fingerprint,
+    and the same stretch as _normalized_frames)."""
+    rms = librosa.feature.rms(y=audio, hop_length=hop)
+    return 20 * np.log10(stretch_frames(rms, stretch)[0] + 1e-10)
 
 
 def _with_silence(sim: np.ndarray, ref_db: np.ndarray, dub_db: np.ndarray) -> np.ndarray:
@@ -238,16 +263,19 @@ async def _fine(files: _Files, low: float, high: float, delay_a: float, delay_b:
     ref_audio = files.ref_audio(start, length)
     dub_a_audio = files.dub_audio(start - delay_a / 1000, length)
     dub_b_audio = files.dub_audio(start - delay_b / 1000, length)
+    ratio = files.ratio
     ref = _normalized_frames(ref_audio, files.sr)
-    dub_a = _normalized_frames(dub_a_audio, files.sr)
-    dub_b = _normalized_frames(dub_b_audio, files.sr)
+    dub_a = _normalized_frames(dub_a_audio, files.sr, ratio)
+    dub_b = _normalized_frames(dub_b_audio, files.sr, ratio)
     n = min(ref.shape[1], dub_a.shape[1], dub_b.shape[1])
     ref_db = _levels(ref_audio, files.hop)[:n]
     raw_a = _with_silence(
-        np.sum(ref[:, :n] * dub_a[:, :n], axis=0), ref_db, _levels(dub_a_audio, files.hop)[:n]
+        np.sum(ref[:, :n] * dub_a[:, :n], axis=0), ref_db,
+        _levels(dub_a_audio, files.hop, ratio)[:n],
     )
     raw_b = _with_silence(
-        np.sum(ref[:, :n] * dub_b[:, :n], axis=0), ref_db, _levels(dub_b_audio, files.hop)[:n]
+        np.sum(ref[:, :n] * dub_b[:, :n], axis=0), ref_db,
+        _levels(dub_b_audio, files.hop, ratio)[:n],
     )
     # Frames that fall before the start or after the end of either file
     # were padded with silence by _read: there is nothing there to compare.
@@ -283,16 +311,19 @@ async def _fine(files: _Files, low: float, high: float, delay_a: float, delay_b:
     return start + best * frame_sec, (start + first * frame_sec, start + last * frame_sec)
 
 
-async def locate_step(ref_sample, dub_sample, step: dict, files: _Files | None = None) -> dict:
+async def locate_step(
+    ref_sample, dub_sample, step: dict, files: _Files | None = None, ratio: float = 1.0,
+) -> dict:
     """Where one jump happens. `step` comes from detect_progressive_delay.
 
     Returns the step with, added: "ref_sec" and "dub_sec" (where the jump
-    starts in each file), "action" ("insert" or "cut", on the dub, of
+    starts in each file; dub_sec in the dub file as it is, before any tempo
+    correction), "action" ("insert" or "cut", on the dub, of
     |jump_ms| at dub_sec), "span_ref_sec" / "span_dub_sec" (the stretch the
     point could be anywhere in, when there is little shared sound around
     it) and "exact" (whether that stretch is at most MAX_EXACT_SPAN_SEC).
     """
-    files = files or _Files(ref_sample, dub_sample)
+    files = files or _Files(ref_sample, dub_sample, ratio)
     delay_a, delay_b = step["before_delay_ms"], step["after_delay_ms"]
     low, high = step["before_time_sec"], step["after_time_sec"]
 
@@ -307,22 +338,30 @@ async def locate_step(ref_sample, dub_sample, step: dict, files: _Files | None =
 
     ref_sec, (first, last) = await _fine(files, low, high, delay_a, delay_b)
     jump = step["jump_ms"]
+
+    def in_dub(sec):
+        return files.to_file_dub(sec - delay_a / 1000)
+
     return {
         **step,
         "ref_sec": ref_sec,
-        "dub_sec": ref_sec - delay_a / 1000,
+        "dub_sec": in_dub(ref_sec),
         "action": "insert" if jump > 0 else "cut",
         "span_ref_sec": (first, last),
-        "span_dub_sec": (first - delay_a / 1000, last - delay_a / 1000),
+        "span_dub_sec": (in_dub(first), in_dub(last)),
         "exact": last - first <= MAX_EXACT_SPAN_SEC,
     }
 
 
-async def locate_steps(ref_sample, dub_sample, progressive: dict, should_stop=None) -> list[dict]:
-    """locate_step for every jump of a progressive delay. should_stop is
-    polled before each one; returning True ends with AnalysisCancelled.
+async def locate_steps(
+    ref_sample, dub_sample, progressive: dict, should_stop=None, ratio: float = 1.0,
+) -> list[dict]:
+    """locate_step for every jump of a progressive delay. ratio is how much
+    faster the dub plays: a frame-rate conversion the jumps are on top of.
+    should_stop is polled before each one; returning True ends with
+    AnalysisCancelled.
     """
-    files = _Files(ref_sample, dub_sample)
+    files = _Files(ref_sample, dub_sample, ratio)
     located = []
     for step in progressive["steps"]:
         if should_stop is not None and should_stop():

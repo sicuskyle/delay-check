@@ -212,6 +212,8 @@ For a progressive delay, each jump is first known only to lie between two window
 2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison. Silence is counted for what it is: silence on one side against clearly louder sound on the other is a mismatch, and silence on both says nothing. Otherwise the pause between two scenes that only one file has "matches" the quiet ambience in the other and puts the jump seconds off.
 3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool then reports the whole stretch and marks the point as approximate.
 
+On top of a frame-rate conversion the same search runs on the dub with its tempo corrected: it is read at the converted speed and its MFCC frames are stretched back, as the analysis windows do.
+
 On the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of it. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.
 
 ## Interpreting results
@@ -252,13 +254,13 @@ When the dub plays at a different speed, the tool reports it instead of a delay:
 - **Units**: `%` of speed difference and `ppm` (parts per million; 1% = 10,000 ppm).
 - **Conversion**: named when the speed is within 0.03% of 23.976 -> 25, 25 -> 23.976, 24 -> 25, 25 -> 24, 23.976 -> 24 or 24 -> 23.976 fps.
 - **Fix**: a single delay cannot correct this. Slow down or speed up the dub with the suggested `atempo`, then apply the delay given after it.
-- **Edits on top of the conversion**: when the dub was also edited, the jumps follow, sized for the corrected dub. They are only bracketed between two windows, not located to the frame:
+- **Edits on top of the conversion**: when the dub was also edited, the jumps follow, sized for the corrected dub and located like those of a progressive delay (Phase 3), on the dub with its tempo corrected. Where each one is in the untouched dub follows in brackets:
 
 ```
  ### Then apply a delay of -17 ms
  ### After the tempo correction and that delay, the delay still jumps
  ### (sizes are for the corrected dub; times in the reference):
-    #1: -1041 ms somewhere between 00:23:24.967 and 00:27:59.961 (-19 -> -1060 ms)
+    #1: cut 1041 ms at 00:26:04.020 (original dub: 00:24:59.977), approximate: anywhere between 00:26:03.219 and 00:26:04.508
 ```
 
 ### Intros and endings

@@ -247,10 +247,11 @@ def main() -> int:
             if "steps_ms" in case:
                 # Jumps on top of a speed change are reported for the dub once
                 # its tempo is corrected, which stretches them by the same
-                # ratio, and only between windows (not located).
+                # ratio. Their positions stay in the dub file as it is (the
+                # edits were made after the speed change).
                 case["steps_ms"] = [round(step * tempo) for step in case["steps_ms"]]
-                case.pop("step_positions_dub_sec", None)
-                case.pop("start_delay_ms", None)
+                at_start = sum(ms for t, ms, *_ in edits if t == 0)
+                case["start_delay_ms"] = round(args.base_delay_ms - at_start * tempo)
         cases.append(case)
 
     for other in args.unrelated:

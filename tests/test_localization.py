@@ -158,6 +158,27 @@ class TestLocateStep:
         assert step["action"] == "insert"
         assert step["ref_sec"] == pytest.approx(60.0, abs=0.15)
 
+    @pytest.mark.parametrize("edit", [-1.0, 2.0])
+    @pytest.mark.asyncio
+    async def test_on_top_of_a_frame_rate_conversion(self, tmp_path, edit):
+        # The dub, edited at 60 s, then sped up from 23.976 to 25 fps: the
+        # jump is found on the dub with its tempo corrected, and given where
+        # it is in the file as it is.
+        ratio = 25 / (24000 / 1001)
+        ref_path, edited_path = _pair(tmp_path, edit)
+        edited, _ = sf.read(edited_path, dtype="float32")
+        positions = np.arange(int(len(edited) / ratio)) * ratio
+        sped_up = np.interp(positions, np.arange(len(edited)), edited).astype(np.float32)
+        dub_path = tmp_path / "sped_up.wav"
+        sf.write(dub_path, sped_up, SR)
+
+        step = await locate_step(ref_path, dub_path, _step(edit * 1000), ratio=ratio)
+
+        assert step["action"] == ("insert" if edit > 0 else "cut")
+        assert step["ref_sec"] == pytest.approx(60.0, abs=0.1)
+        assert step["dub_sec"] == pytest.approx(60.0 / ratio, abs=0.1)
+        assert step["exact"]
+
     @pytest.mark.asyncio
     async def test_keeps_what_the_step_already_had(self, tmp_path):
         ref, dub = _pair(tmp_path, -0.5)

@@ -125,7 +125,8 @@ def swapped(case: dict) -> dict:
       now the other file: -N * ratio one way is N the other way, so the
       mirrored size is -size / ratio;
     - each jump is now where it was in the old reference: its old dub time
-      plus the delay before it (the start delay and the jumps before);
+      (times the ratio, with a conversion) plus the delay before it (the
+      start delay and the jumps before);
     - the drift percent is left out (measured against the other file, its
       value changes slightly), and so are the unmatched edges: content on
       only one side (a recap) is an intro that does not match one way and
@@ -138,20 +139,23 @@ def swapped(case: dict) -> dict:
     mirror["dubbed_track"] = case.get("reference_track", 1)
     if "delay_ms" in case:
         mirror["delay_ms"] = -case["delay_ms"]
+    ratio = KNOWN_CONVERSIONS[case["conversion"]] if "conversion" in case else 1.0
     if "steps_ms" in case:
-        ratio = KNOWN_CONVERSIONS[case["conversion"]] if "conversion" in case else 1.0
         mirror["steps_ms"] = [round(-step / ratio) for step in case["steps_ms"]]
     if "conversion" in case:
         mirror["conversion"] = _invert_conversion(case["conversion"])
     positions = case.get("step_positions_dub_sec")
     if positions is not None and "start_delay_ms" in case:
+        # With a conversion, delays and jumps are for the corrected dub: a
+        # point at dub time d is at d * ratio there, and the reference has
+        # it that plus the delay.
         delay = case["start_delay_ms"]
         moved = []
         for position, step in zip(positions, case["steps_ms"]):
-            moved.append(round(position + delay / 1000, 3))
+            moved.append(round(position * ratio + delay / 1000, 3))
             delay += step
         mirror["step_positions_dub_sec"] = moved
-        mirror["start_delay_ms"] = -case["start_delay_ms"]
+        mirror["start_delay_ms"] = round(-case["start_delay_ms"] / ratio)
     else:
         mirror.pop("step_positions_dub_sec", None)
     for key in ("drift_percent", "unmatched_edges", "both_ways"):
