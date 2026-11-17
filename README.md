@@ -209,10 +209,10 @@ Thresholds are in milliseconds, not milliseconds per second, so the verdict does
 For a progressive delay, each jump is first known only to lie between two windows minutes apart. It is then located by **alignment, not by looking for silence**: a jump can sit between two scenes that run straight into each other, with no pause at all. Before the jump the reference matches the dub moved by the delay before it (A); after it, by the delay after it (B).
 
 1. **Bisection**: a 20 s probe in the middle of the bracket says whether that point still matches A or already matches B, until the bracket is 40 s wide. A probe that matches neither (only dialogue, silence) is moved a little to either side.
-2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison.
+2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison. Silence is counted for what it is: silence on one side against clearly louder sound on the other is a mismatch, and silence on both says nothing. Otherwise the pause between two scenes that only one file has "matches" the quiet ambience in the other and puts the jump seconds off.
 3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool then reports the whole stretch and marks the point as approximate.
 
-On the synthetic corpus every real jump point falls inside the reported span, and most are within 0.05 s of it.
+On the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of it. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.
 
 ## Interpreting results
 

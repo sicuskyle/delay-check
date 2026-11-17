@@ -3,7 +3,8 @@ import pytest
 import soundfile as sf
 
 from delay_check.localization import (
-    _read, locate_step, locate_steps, switch_scores, switch_span, uninformative_span,
+    _read, _with_silence, locate_step, locate_steps, switch_scores, switch_span,
+    uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -47,6 +48,22 @@ class TestUninformativeSpan:
     def test_extends_over_frames_where_nothing_matches(self):
         info = np.array([0.9, 0.1, 0.0, 0.1, 0.9])
         assert uninformative_span(info, 2, minimum=0.25) == (1, 3)
+
+
+class TestWithSilence:
+    def test_silence_against_sound_is_a_mismatch(self):
+        sim = np.array([0.9, 0.9, 0.9, 0.9])
+        ref_db = np.array([-20.0, -90.0, -20.0, -90.0])
+        dub_db = np.array([-25.0, -20.0, -90.0, -80.0])
+
+        assert list(_with_silence(sim, ref_db, dub_db)) == [0.9, -1.0, -1.0, 0.0]
+
+    def test_quiet_against_barely_less_quiet_is_left_as_measured(self):
+        # A pause in the dialogue just under the silence level against
+        # ambience just over it says nothing about the alignment.
+        sim = np.array([0.4])
+
+        assert list(_with_silence(sim, np.array([-52.0]), np.array([-58.0]))) == [0.4]
 
 
 class TestRead:
@@ -122,6 +139,24 @@ class TestLocateStep:
         assert step["dub_sec"] == pytest.approx(60.0, abs=0.1)
         first, last = step["span_dub_sec"]
         assert first - 0.05 <= 60.0 <= last + 0.05
+
+    @pytest.mark.asyncio
+    async def test_pause_between_scenes_only_the_reference_has(self, tmp_path):
+        # Real pattern: a scene fades, the reference pauses 2 s in digital
+        # silence, the dub goes straight on with a quiet next scene. The
+        # pause must not "match" the quiet scene: insert right where the
+        # first scene ends.
+        first = _programme(60.0, seed=1)
+        second = _programme(60.0, seed=2) * 0.05     # quiet ambience
+        pause = np.zeros(2 * SR, dtype=np.float32)
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, np.r_[first, pause, second], SR)
+        sf.write(dub_path, np.r_[first, second], SR)
+
+        step = await locate_step(ref_path, dub_path, _step(2000))
+
+        assert step["action"] == "insert"
+        assert step["ref_sec"] == pytest.approx(60.0, abs=0.15)
 
     @pytest.mark.asyncio
     async def test_keeps_what_the_step_already_had(self, tmp_path):

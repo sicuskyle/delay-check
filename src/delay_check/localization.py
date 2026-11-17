@@ -23,6 +23,7 @@ A positive jump means the dub lacks what the reference has from that point
 for jump ms: insert that much into the dub there. A negative jump means the
 dub has |jump| ms the reference does not: cut it from the dub there.
 """
+import librosa
 import numpy as np
 
 from delay_check.commons import AnalysisCancelled
@@ -57,6 +58,14 @@ SPAN_NOISE = 1.0
 # INFO_SMOOTH_SEC) tells nothing about where the switch is.
 INFO_MIN = 0.25
 INFO_SMOOTH_SEC = 1.0
+
+# A frame quieter than this (dBFS) counts as silence: the pause between two
+# scenes that one file has and the other lacks.
+SILENT_DBFS = -55.0
+
+# Silence on one side only counts against an alignment when the other side
+# is at least this much louder (dB).
+SILENCE_CONTRAST_DB = 15.0
 
 # A point whose span is wider than this (s) is reported as approximate.
 MAX_EXACT_SPAN_SEC = 1.0
@@ -141,6 +150,34 @@ def _normalized_frames(audio: np.ndarray, sr: int) -> np.ndarray:
     return mfcc / (norms + 1e-10)
 
 
+def _inside(times: np.ndarray, file_sec: float) -> np.ndarray:
+    return (times >= 0) & (times <= file_sec)
+
+
+def _levels(audio: np.ndarray, hop: int) -> np.ndarray:
+    """Level (dBFS) of each MFCC frame (same framing as compute_fingerprint)."""
+    rms = librosa.feature.rms(y=audio, hop_length=hop)[0]
+    return 20 * np.log10(rms + 1e-10)
+
+
+def _with_silence(sim: np.ndarray, ref_db: np.ndarray, dub_db: np.ndarray) -> np.ndarray:
+    """Frame similarity with silence counted for what it is. Normalized
+    MFCCs of silence, or of very quiet sound, look alike by chance, so a
+    pause in one file "matched" the quiet ambience in the other and put a
+    jump between scenes seconds off. Instead: silence on one side and sound
+    clearly louder (SILENCE_CONTRAST_DB) on the other is a mismatch;
+    silence on both says nothing. A quiet moment just under the silence
+    level against one just over it is neither: it is left as measured.
+    """
+    out = sim.copy()
+    quieter = np.minimum(ref_db, dub_db)
+    mismatch = (quieter < SILENT_DBFS) & (np.abs(ref_db - dub_db) > SILENCE_CONTRAST_DB)
+    both = (ref_db < SILENT_DBFS) & (dub_db < SILENT_DBFS)
+    out[mismatch] = -1.0
+    out[both] = 0.0
+    return out
+
+
 def _smooth(values: np.ndarray, frames: int) -> np.ndarray:
     if frames <= 1:
         return values
@@ -198,13 +235,29 @@ async def _fine(files: _Files, low: float, high: float, delay_a: float, delay_b:
     gap_sec = max(jump_ms, 0) / 1000
     start = low - PROBE_SEC / 2
     length = (high - low) + PROBE_SEC + gap_sec
-    ref = _normalized_frames(files.ref_audio(start, length), files.sr)
-    dub_a = _normalized_frames(files.dub_audio(start - delay_a / 1000, length), files.sr)
-    dub_b = _normalized_frames(files.dub_audio(start - delay_b / 1000, length), files.sr)
+    ref_audio = files.ref_audio(start, length)
+    dub_a_audio = files.dub_audio(start - delay_a / 1000, length)
+    dub_b_audio = files.dub_audio(start - delay_b / 1000, length)
+    ref = _normalized_frames(ref_audio, files.sr)
+    dub_a = _normalized_frames(dub_a_audio, files.sr)
+    dub_b = _normalized_frames(dub_b_audio, files.sr)
     n = min(ref.shape[1], dub_a.shape[1], dub_b.shape[1])
+    ref_db = _levels(ref_audio, files.hop)[:n]
+    raw_a = _with_silence(
+        np.sum(ref[:, :n] * dub_a[:, :n], axis=0), ref_db, _levels(dub_a_audio, files.hop)[:n]
+    )
+    raw_b = _with_silence(
+        np.sum(ref[:, :n] * dub_b[:, :n], axis=0), ref_db, _levels(dub_b_audio, files.hop)[:n]
+    )
+    # Frames that fall before the start or after the end of either file
+    # were padded with silence by _read: there is nothing there to compare.
+    offsets = np.arange(n) * (files.hop / files.sr)
+    in_ref = _inside(start + offsets, files.ref_sec)
+    raw_a[~(in_ref & _inside(start - delay_a / 1000 + offsets, files.dub_sec))] = 0.0
+    raw_b[~(in_ref & _inside(start - delay_b / 1000 + offsets, files.dub_sec))] = 0.0
     smooth = max(int(SMOOTH_SEC * files.sr / files.hop), 1)
-    sim_a = _smooth(np.sum(ref[:, :n] * dub_a[:, :n], axis=0), smooth)
-    sim_b = _smooth(np.sum(ref[:, :n] * dub_b[:, :n], axis=0), smooth)
+    sim_a = _smooth(raw_a, smooth)
+    sim_b = _smooth(raw_b, smooth)
 
     frame_sec = files.hop / files.sr
     gap = int(round(gap_sec / frame_sec))
