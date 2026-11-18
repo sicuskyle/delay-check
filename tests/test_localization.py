@@ -126,7 +126,8 @@ class TestLocateStep:
 
         assert step["action"] == "cut"
         assert step["dub_sec"] == pytest.approx(60.0, abs=0.1)
-        assert step["exact"]
+        first, last = step["span_dub_sec"]
+        assert last - first <= 1.0
 
     @pytest.mark.asyncio
     async def test_finds_where_the_dub_lacks_audio(self, tmp_path):
@@ -177,7 +178,8 @@ class TestLocateStep:
         assert step["action"] == ("insert" if edit > 0 else "cut")
         assert step["ref_sec"] == pytest.approx(60.0, abs=0.1)
         assert step["dub_sec"] == pytest.approx(60.0 / ratio, abs=0.1)
-        assert step["exact"]
+        first, last = step["span_dub_sec"]
+        assert last - first <= 1.0
 
     @pytest.mark.asyncio
     async def test_keeps_what_the_step_already_had(self, tmp_path):

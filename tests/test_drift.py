@@ -244,7 +244,7 @@ class TestPrintProgressiveDelay:
     def _located(self, **changes):
         step = dict(
             self._UNLOCATED, ref_sec=90.5, dub_sec=89.5, action="insert",
-            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6), exact=True,
+            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6),
         )
         step.update(changes)
         return step
@@ -269,19 +269,19 @@ class TestPrintProgressiveDelay:
         out = capsys.readouterr().out
         # Reference time first: where it lands once the fixes before it are
         # applied; then where it is in the untouched dub.
-        assert "#1: insert 2000 ms of silence at 00:01:30.500 (original dub: 00:01:29.500)" in out
-        assert "approximate" not in out
+        assert "#1: insert 2000 ms of silence at 00:01:30.500, anywhere from 00:01:30.450 to " in out
+        assert "(original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600)" in out
 
     def test_located_negative_jump_says_where_to_cut(self, capsys):
         step = self._located(after_delay_ms=-2000.0, jump_ms=-3000.0, action="cut")
         print_progressive_delay({"total_jump_ms": -3000.0, "steps": [step]})
-        assert "#1: cut 3000 ms at 00:01:30.500 (original dub: 00:01:29.500)" in capsys.readouterr().out
+        assert "#1: cut 3000 ms at 00:01:30.500, anywhere from" in capsys.readouterr().out
 
-    def test_approximate_point_gives_its_span(self, capsys):
-        step = self._located(ref_sec=54.0, span_ref_sec=(53.7, 61.1), exact=False)
+    def test_a_wide_span_is_given_as_it_is(self, capsys):
+        step = self._located(ref_sec=54.0, span_ref_sec=(53.7, 61.1))
         print_progressive_delay({"total_jump_ms": 2000.0, "steps": [step]})
         out = capsys.readouterr().out
-        assert "approximate: anywhere between 00:00:53.700 and 00:01:01.100" in out
+        assert "anywhere from 00:00:53.700 to 00:01:01.100" in out
 
     def test_explains_both_jump_directions_and_the_order(self, capsys):
         print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._UNLOCATED]})

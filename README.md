@@ -153,7 +153,7 @@ When the dub plays at a different speed, the tool reports it instead of a delay:
  ### Then apply a delay of -17 ms
  ### After the tempo correction and that delay, the delay still jumps
  ### (sizes are for the corrected dub; times in the reference):
-    #1: cut 1041 ms at 00:26:04.020 (original dub: 00:24:59.977), approximate: anywhere between 00:26:03.219 and 00:26:04.508
+    #1: cut 1041 ms at 00:26:04.020, anywhere from 00:26:03.169 to 00:26:04.558 (original dub: 00:24:59.977, from 00:24:59.161 to 00:25:00.493)
 ```
 
 ### Progressive delay
@@ -162,14 +162,14 @@ The result gives the delay the file starts with and where to fix each jump, in o
 
 ```
     Start: apply a delay of 1685 ms to the whole dub first
-    #1: insert 2005 ms of silence at 00:08:35.574 (original dub: 00:08:33.889), approximate: anywhere between 00:08:34.761 and 00:08:36.050
-    #2: insert 2000 ms of silence at 00:17:47.759 (original dub: 00:17:44.069)
+    #1: insert 2006 ms of silence at 00:08:35.154, anywhere from 00:08:34.953 to 00:08:36.064 (original dub: 00:08:33.470, from 00:08:33.269 to 00:08:34.380)
+    #2: insert 2000 ms of silence at 00:17:46.335, anywhere from 00:17:46.076 to 00:17:46.536 (original dub: 00:17:42.645, from 00:17:42.386 to 00:17:42.846)
 ```
 
 - **Start** is applied first, like a constant delay.
 - Each jump is given in **reference time**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands. Where it is in the untouched dub follows in brackets. If you edit the untouched dub instead, work from the last jump to the first.
 - A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there).
-- "Approximate" means there was little shared sound around the point: it lies somewhere in the span given.
+- Each point comes with the **span** the jump can be anywhere in. Inside a pause there is nothing to align, so any point of it fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
 
 ### Intros and endings
 
@@ -220,7 +220,7 @@ Swapping the two files gives every delay and jump with the opposite sign and the
 
 - **Differences of more than ~4 minutes** (whole scenes of an Extended or Director's Cut) are not found; the result is usually `not_constant` or `unrelated`.
 - **Replaced content in the middle** is only pointed out with a constant delay, and only when it covers two whole 20 s probes (40-60 s or more, depending on where it falls). With a drift or a progressive delay, it is not checked.
-- **Jumps where there is little shared sound** (only dialogue, silence) are given as approximate, with the span they can be in.
+- **The point given for a jump is a best guess within its span**: inside a pause it can be a few hundred ms from the best place to edit, which is the quietest one in the span.
 - **Variable frame rate (VFR)** sources do not drift steadily and usually come out as `not_constant`.
 - The thresholds were calibrated on a limited set of real pairs (mostly constant delays); see [how-it-works.md](docs/how-it-works.md).
 

@@ -108,7 +108,7 @@ class TestDescribe:
     def test_located_jumps_say_what_to_do(self):
         located = dict(
             _PROGRESSIVE["steps"][0], ref_sec=90.5, dub_sec=89.5, action="insert",
-            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6), exact=True,
+            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6),
         )
         progressive = dict(_PROGRESSIVE, start_delay_ms=1685.0, steps=[located])
         summary = describe(AnalysisResult(
@@ -117,7 +117,8 @@ class TestDescribe:
 
         text = _text(summary)
         assert "Start: apply a delay of 1685 ms to the whole dub first." in text
-        assert "Jump 1: insert 2000 ms of silence at 00:01:30.500 (original dub: 00:01:29.500)." in text
+        assert ("Jump 1: insert 2000 ms of silence at 00:01:30.500, anywhere from 00:01:30.450 "
+                "to 00:01:30.600 (original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600).") in text
         assert text.index("Start:") < text.index("Jump 1:")
 
     def test_window_slightly_off_is_pointed_out(self):

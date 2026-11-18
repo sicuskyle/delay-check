@@ -64,11 +64,13 @@ For a progressive delay, each jump is first known only to lie between two window
 
 1. **Bisection**: a 20 s probe in the middle of the bracket says whether that point still matches A or already matches B, until the bracket is 40 s wide. A probe that matches neither (only dialogue, silence) is moved a little to either side.
 2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison. Silence is counted for what it is: silence on one side against clearly louder sound on the other is a mismatch, and silence on both says nothing. Otherwise the pause between two scenes that only one file has "matches" the quiet ambience in the other and puts the jump seconds off.
-3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool then reports the whole stretch and marks the point as approximate.
+3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool reports that whole stretch with every jump, widened by 50 ms on each side.
+
+Inside a pause there is nothing to align (silence, or the tail of a fade), so any point of it fits equally well: the span is what alignment knows, and the point is only one value within it. On a real episode, checked by eye against the levels, the best place to edit was 64 to 544 ms from the point, and inside the span in 9 of 10 cases (the tenth 24 ms outside it, hence the margin). Where in the span to edit is a matter of the dub's levels (the quietest place, at the bottom of the valley between two scenes), not of alignment.
 
 On top of a frame-rate conversion the same search runs on the dub with its tempo corrected: it is read at the converted speed and its MFCC frames are stretched back, as the analysis windows do.
 
-How well it does: on the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of it. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.
+How well it does: on the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of the point. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.
 
 ## Phase 4: Intro, ending and content checks
 

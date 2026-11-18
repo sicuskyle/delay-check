@@ -74,8 +74,10 @@ SILENT_DBFS = -55.0
 # is at least this much louder (dB).
 SILENCE_CONTRAST_DB = 15.0
 
-# A point whose span is wider than this (s) is reported as approximate.
-MAX_EXACT_SPAN_SEC = 1.0
+# Added to each side of a span (s), about one AC3 frame and a half: on a
+# real episode, where an editor placed a cut by its levels fell up to 24 ms
+# outside the span found by alignment.
+SPAN_MARGIN_SEC = 0.05
 
 # Sweep for content that differs (see differing_stretches): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
@@ -428,10 +430,14 @@ async def locate_step(
 
     Returns the step with, added: "ref_sec" and "dub_sec" (where the jump
     starts in each file; dub_sec in the dub file as it is, before any tempo
-    correction), "action" ("insert" or "cut", on the dub, of
-    |jump_ms| at dub_sec), "span_ref_sec" / "span_dub_sec" (the stretch the
-    point could be anywhere in, when there is little shared sound around
-    it) and "exact" (whether that stretch is at most MAX_EXACT_SPAN_SEC).
+    correction), "action" ("insert" or "cut", on the dub, of |jump_ms| at
+    dub_sec) and "span_ref_sec" / "span_dub_sec": the stretch the jump can
+    be anywhere in, with SPAN_MARGIN_SEC on each side.
+
+    Inside a pause there is nothing to align, so any point of it matches
+    equally well: the span is what alignment knows, the point only one
+    value within it. Where in the span to edit is a matter of the dub's
+    levels (the quietest place), not of alignment.
     """
     files = files or _Files(ref_sample, dub_sample, ratio)
     delay_a, delay_b = step["before_delay_ms"], step["after_delay_ms"]
@@ -447,6 +453,7 @@ async def locate_step(
             break
 
     ref_sec, (first, last) = await _fine(files, low, high, delay_a, delay_b)
+    first, last = max(first - SPAN_MARGIN_SEC, 0.0), last + SPAN_MARGIN_SEC
     jump = step["jump_ms"]
 
     def in_dub(sec):
@@ -459,7 +466,6 @@ async def locate_step(
         "action": "insert" if jump > 0 else "cut",
         "span_ref_sec": (first, last),
         "span_dub_sec": (in_dub(first), in_dub(last)),
-        "exact": last - first <= MAX_EXACT_SPAN_SEC,
     }
 
 

@@ -84,7 +84,8 @@ def run_case(case: dict) -> tuple[str, str]:
                 )
             errors.append(step["dub_sec"] - position)
         found += ", located " + ", ".join(
-            f"{e:+.3f}s{'' if s['exact'] else ' (approx)'}" for e, s in zip(errors, steps)
+            f"{e:+.3f}s (span {s['span_dub_sec'][1] - s['span_dub_sec'][0]:.2f}s)"
+            for e, s in zip(errors, steps)
         )
 
     expected_percent = case.get("drift_percent")

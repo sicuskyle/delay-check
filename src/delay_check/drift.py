@@ -212,8 +212,9 @@ def describe_step(step: dict) -> str:
     jumps before it are fixed: how much to insert into or cut from the dub,
     and where. From then on the dub runs in step with the reference up to
     the jump, so the point is given in reference time, with where it is in
-    the original dub after it. Without a located point, the two windows the
-    jump is between.
+    the original dub after it. Each comes with the span the jump can be
+    anywhere in: the point is only the best guess within it. Without a
+    located point, the two windows the jump is between.
     """
     jump = step["jump_ms"]
     if "dub_sec" not in step:
@@ -226,11 +227,12 @@ def describe_step(step: dict) -> str:
         what = f"insert {abs(jump):.0f} ms of silence"
     else:
         what = f"cut {abs(jump):.0f} ms"
-    line = f"{what} at {_ts(step['ref_sec'])} (original dub: {_ts(step['dub_sec'])})"
-    if not step["exact"]:
-        first, last = step["span_ref_sec"]
-        line += f", approximate: anywhere between {_ts(first)} and {_ts(last)}"
-    return line
+    ref_first, ref_last = step["span_ref_sec"]
+    dub_first, dub_last = step["span_dub_sec"]
+    return (
+        f"{what} at {_ts(step['ref_sec'])}, anywhere from {_ts(ref_first)} to {_ts(ref_last)} "
+        f"(original dub: {_ts(step['dub_sec'])}, from {_ts(dub_first)} to {_ts(dub_last)})"
+    )
 
 
 def print_progressive_delay(progressive: dict) -> None:
@@ -246,7 +248,8 @@ def print_progressive_delay(progressive: dict) -> None:
         " ### A positive jump means the dub lacks something the reference\n"
         " ### has (insert silence there); a negative one means the dub has\n"
         " ### extra content (cut it there). Times are in the reference,\n"
-        " ### where each point lands once the fixes before it are applied."
+        " ### where each point lands once the fixes before it are applied;\n"
+        " ### the jump can be anywhere in the span given with each point."
     )
     if "start_delay_ms" in progressive:
         print(f"    Start: {describe_start(progressive)}")
