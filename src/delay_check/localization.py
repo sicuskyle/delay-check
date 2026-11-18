@@ -33,9 +33,9 @@ conversion.
 import librosa
 import numpy as np
 
-from delay_check.commons import AnalysisCancelled
+from delay_check.commons import AnalysisCancelled, run_in_threads
 from delay_check.config import get_config
-from delay_check.fgp import compute_fingerprint, find_offset_fgp, stretch_frames
+from delay_check.fgp import compute_fingerprint, find_offset_fgp, offset_fgp, stretch_frames
 from delay_check.utils import load_audio_sf, get_duration, ms_to_seconds
 from delay_check.windowing import _window_delay_ms
 
@@ -205,18 +205,30 @@ def _common_span(files: _Files, delay_ms: float) -> tuple[float, float]:
     return max(0.0, delay_ms / 1000), min(files.ref_sec, files.dub_sec + delay_ms / 1000)
 
 
-async def _peak_off_ms(files: _Files, ref_start: float, delay_ms: float) -> float:
+def _peak_off_ms(files: _Files, ref_start: float, delay_ms: float) -> float:
     """How far (ms) from delay_ms the correlation of PROBE_SEC of the
     reference from ref_start peaks, searching SWEEP_SEARCH_SEC to either
     side, whatever its score.
     """
     dub_start = ref_start - delay_ms / 1000 - SWEEP_SEARCH_SEC
-    lag_ms, _ = await find_offset_fgp(
+    lag_ms, _ = offset_fgp(
         files.ref_audio(ref_start, PROBE_SEC),
         files.dub_audio(dub_start, PROBE_SEC + 2 * SWEEP_SEARCH_SEC),
         verbose=False, min_overlap_fraction=0.9,
     )
     return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0) - delay_ms
+
+
+def _probe_differs(files: _Files, ref_start: float, delay_ms: float) -> bool:
+    """Whether the probe from ref_start peaks further than SWEEP_OFF_MS from
+    delay_ms, without being silence on both sides. The silence check only
+    runs for a probe that is off: most are not, and it costs about as much
+    as the correlation.
+    """
+    return (
+        abs(_peak_off_ms(files, ref_start, delay_ms)) > SWEEP_OFF_MS
+        and not _both_silent(files, ref_start, delay_ms)
+    )
 
 
 async def differing_stretches(
@@ -234,27 +246,30 @@ async def differing_stretches(
     syllable misalignment of an isolated window); with other content,
     anywhere. SWEEP_MIN_PROBES in a row peaking further than SWEEP_OFF_MS
     away make a stretch. Silence on both sides breaks a stretch.
+
+    The probes are independent and run in threads (see run_in_threads);
+    should_stop is polled before each one.
     """
     first, last = _common_span(files, delay_ms)
-    stretches = []
-    run_start = None
+    starts = []
     start = first
     while start + PROBE_SEC <= last + 1e-6:
-        if should_stop is not None and should_stop():
-            raise AnalysisCancelled("Analysis cancelled")
-        differs = (
-            not _both_silent(files, start, delay_ms)
-            and abs(await _peak_off_ms(files, start, delay_ms)) > SWEEP_OFF_MS
-        )
+        starts.append(start)
+        start += PROBE_SEC
+
+    flags = await run_in_threads(
+        lambda ref_start: _probe_differs(files, ref_start, delay_ms), starts, should_stop
+    )
+
+    stretches = []
+    run_start = None
+    for start, differs in zip(starts + [start], flags + [False]):
         if differs and run_start is None:
             run_start = start
         elif not differs and run_start is not None:
             if start - run_start >= SWEEP_MIN_PROBES * PROBE_SEC - 1e-6:
                 stretches.append((run_start, start))
             run_start = None
-        start += PROBE_SEC
-    if run_start is not None and start - run_start >= SWEEP_MIN_PROBES * PROBE_SEC - 1e-6:
-        stretches.append((run_start, start))
     return stretches
 
 

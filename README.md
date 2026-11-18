@@ -182,7 +182,7 @@ Every synthetic case is also run with reference and dubbed swapped (`both_ways`)
 ## How it works
 
 ### Phase 0: Frame-rate conversion check
-A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower, which moves the delay by seconds inside a single 60 s window and blurs the correlation until nothing can be measured. Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`. Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
+A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower, which moves the delay by seconds inside a single 60 s window and blurs the correlation until nothing can be measured. Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`. Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2. The 15 probes (five speeds, three windows each) are independent and run four at a time in threads.
 
 ### Phase 1: Window analysis
 1. Places evenly spaced windows of 60 seconds across the shared duration: at least 8 (`segments_to_analyze`), and enough that they are at most 5 minutes apart (`window_spacing_sec`), so a 2-hour film gets 24. The first window starts at 0 and the last ends at the end of the file.
@@ -293,7 +293,7 @@ With a constant delay, the whole file is also swept with 20 s probes at that del
  check that part by hand.
 ```
 
-A probe's score alone cannot tell other content from a stretch with only dialogue, which in two languages does not match either (on real pairs, for up to two minutes). Where its correlation peaks can: with only dialogue, the music and effects underneath are shared and the peak stays within about 300 ms of the delay; with other content, it lands seconds away. Two probes in a row (40 s) peaking more than 500 ms away make a stretch; silence on both sides breaks it. The stretch given is where the probes are sure; the content that differs can reach up to 20 s further on either side. On a 108 min film the sweep adds about 15 s.
+A probe's score alone cannot tell other content from a stretch with only dialogue, which in two languages does not match either (on real pairs, for up to two minutes). Where its correlation peaks can: with only dialogue, the music and effects underneath are shared and the peak stays within about 300 ms of the delay; with other content, it lands seconds away. Two probes in a row (40 s) peaking more than 500 ms away make a stretch; silence on both sides breaks it. The stretch given is where the probes are sure; the content that differs can reach up to 20 s further on either side. Its probes are independent and run four at a time in threads; on a 108 min film the sweep adds about 10 s.
 
 A shortened or removed intro is located like any other jump (see Phase 3).
 

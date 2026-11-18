@@ -86,6 +86,16 @@ async def find_offset_fgp(
     reference: np.ndarray, dubbed: np.ndarray, sr=None, n_fft=None, verbose=True,
     dub_stretch: float = 1.0, min_overlap_fraction: float | None = None,
 ) -> tuple:
+    """offset_fgp, off the event loop's thread."""
+    return await load_spinner(
+        offset_fgp, reference, dubbed, sr, n_fft, verbose, dub_stretch, min_overlap_fraction
+    )
+
+
+def offset_fgp(
+    reference: np.ndarray, dubbed: np.ndarray, sr=None, n_fft=None, verbose=True,
+    dub_stretch: float = 1.0, min_overlap_fraction: float | None = None,
+) -> tuple:
     """Returns (lag_ms, score). With dub_stretch != 1 the dub's features are
     stretched by that factor first (see stretch_frames), and the lag is
     measured on the reference's time scale.
@@ -105,8 +115,8 @@ async def find_offset_fgp(
 
     if verbose:
         print("Computing audio fingerprints (MFCC)...")
-    sig1 = await load_spinner(compute_fingerprint, reference, sr, n_fft)
-    sig2 = await load_spinner(compute_fingerprint, dubbed, sr, n_fft)
+    sig1 = compute_fingerprint(reference, sr, n_fft)
+    sig2 = compute_fingerprint(dubbed, sr, n_fft)
     sig2 = stretch_frames(sig2, dub_stretch)
 
     n_mfcc = sig1.shape[0]

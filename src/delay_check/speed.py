@@ -15,9 +15,9 @@ they are left to the linear fit over the measured windows (drift.py).
 import statistics
 from pathlib import Path
 
-from delay_check.commons import AnalysisCancelled, echo, load_spinner
+from delay_check.commons import echo, run_in_threads
 from delay_check.config import get_config
-from delay_check.fgp import find_offset_fgp
+from delay_check.fgp import offset_fgp
 from delay_check.utils import get_duration, load_audio_sf, ms_to_seconds
 
 
@@ -40,22 +40,19 @@ PROBE_POSITIONS = (0.2, 0.5, 0.8)
 MIN_SCORE_GAIN = 1.5
 
 
-async def _probe_score(
+def _probe_score(
     ref_sample: Path, dub_sample: Path, ref_duration_sec: float,
-    dub_duration_sec: float, ratio: float, max_sec: float, should_stop=None,
+    dub_duration_sec: float, ratio: float, max_sec: float, position: float,
 ) -> float:
+    """Score of one probe window at `position` (fraction of the file), with
+    the dub stretched back by ratio."""
     span_sec = min(ref_duration_sec, dub_duration_sec * ratio)
-    scores = []
-    for position in PROBE_POSITIONS:
-        if should_stop is not None and should_stop():
-            raise AnalysisCancelled("Analysis cancelled")
-        ref_start = max(min(position * span_sec, ref_duration_sec - max_sec), 0.0)
-        dub_start = max(min(ref_start / ratio, dub_duration_sec - max_sec / ratio), 0.0)
-        ref_audio = await load_spinner(load_audio_sf, ref_sample, ref_start, max_sec)
-        dub_audio = await load_spinner(load_audio_sf, dub_sample, dub_start, max_sec / ratio)
-        _, score = await find_offset_fgp(ref_audio, dub_audio, verbose=False, dub_stretch=ratio)
-        scores.append(score)
-    return statistics.median(scores)
+    ref_start = max(min(position * span_sec, ref_duration_sec - max_sec), 0.0)
+    dub_start = max(min(ref_start / ratio, dub_duration_sec - max_sec / ratio), 0.0)
+    ref_audio = load_audio_sf(ref_sample, ref_start, max_sec)
+    dub_audio = load_audio_sf(dub_sample, dub_start, max_sec / ratio)
+    _, score = offset_fgp(ref_audio, dub_audio, verbose=False, dub_stretch=ratio)
+    return score
 
 
 def choose_ratio(scores: dict[str, float], threshold: float) -> str | None:
@@ -86,12 +83,22 @@ async def detect_speed_ratio(
     dub_duration_sec = ms_to_seconds(get_duration(dub_sample))
 
     echo("Checking for a frame-rate conversion (23.976 / 24 / 25 fps)...")
-    scores = {}
-    for label, ratio in {"1": 1.0, **CANDIDATE_RATIOS}.items():
-        scores[label] = await _probe_score(
+    # Every probe of every candidate is independent: they all run in threads.
+    candidates = {"1": 1.0, **CANDIDATE_RATIOS}
+    jobs = [(label, position) for label in candidates for position in PROBE_POSITIONS]
+    probe_scores = await run_in_threads(
+        lambda job: _probe_score(
             ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
-            ratio, max_sec, should_stop,
+            candidates[job[0]], max_sec, job[1],
+        ),
+        jobs, should_stop,
+    )
+    scores = {
+        label: statistics.median(
+            score for (job_label, _), score in zip(jobs, probe_scores) if job_label == label
         )
+        for label in candidates
+    }
 
     label = choose_ratio(scores, config.confidence_threshold)
     if label is None:

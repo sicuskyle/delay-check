@@ -4,7 +4,9 @@ import time
 import pytest
 
 from delay_check import commons
-from delay_check.commons import AnalysisCancelled, CommandError, echo, load_spinner, run_cmd
+from delay_check.commons import (
+    AnalysisCancelled, CommandError, echo, load_spinner, run_cmd, run_in_threads,
+)
 
 
 _SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
@@ -59,3 +61,32 @@ class TestRunCmd:
     def test_should_stop_that_stays_false_lets_the_command_finish(self):
         result = run_cmd([sys.executable, "-c", "print('ok')"], should_stop=lambda: False)
         assert result.stdout.strip() == "ok"
+
+
+class TestRunInThreads:
+    @pytest.mark.asyncio
+    async def test_results_keep_the_order_of_the_items(self):
+        def slower_first(n):
+            time.sleep((5 - n) * 0.01)
+            return n * n
+
+        assert await run_in_threads(slower_first, range(5), workers=3) == [0, 1, 4, 9, 16]
+
+    @pytest.mark.asyncio
+    async def test_should_stop_cancels(self):
+        with pytest.raises(AnalysisCancelled):
+            await run_in_threads(lambda n: n, range(5), should_stop=lambda: True)
+
+    @pytest.mark.asyncio
+    async def test_an_error_in_one_item_is_raised(self):
+        def fails_on_three(n):
+            if n == 3:
+                raise ValueError("three")
+            return n
+
+        with pytest.raises(ValueError, match="three"):
+            await run_in_threads(fails_on_three, range(5))
+
+    @pytest.mark.asyncio
+    async def test_no_items(self):
+        assert await run_in_threads(lambda n: n, []) == []
