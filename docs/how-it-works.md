@@ -1,0 +1,114 @@
+# How Delay Check works
+
+This page explains how the tool reaches its verdict, the thresholds it uses and why. For installing and using the tool, see the [README](../README.md); for working on the code, see [development.md](development.md).
+
+The analysis has five steps:
+
+0. [Frame-rate conversion check](#phase-0-frame-rate-conversion-check)
+1. [Window analysis](#phase-1-window-analysis)
+2. [Verdict](#phase-2-verdict)
+3. [Locating the jumps](#phase-3-locating-the-jumps) (progressive delay, or jumps on top of a conversion)
+4. [Intro, ending and content checks](#phase-4-intro-ending-and-content-checks)
+
+Sign convention throughout: **delay = reference time - dub time**.
+
+## Phase 0: Frame-rate conversion check
+
+A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower. That moves the delay by seconds inside a single 60 s window and blurs the correlation until nothing can be measured.
+
+Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`.
+
+Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
+
+## Phase 1: Window analysis
+
+1. Places evenly spaced windows of 60 seconds across the shared duration: at least 8 (`segments_to_analyze`), and enough that they are at most 5 minutes apart (`window_spacing_sec`), so a 2-hour film gets 24. The first window starts at 0 and the last ends at the end of the file.
+2. Reads the dub where the speed found in Phase 0 puts the reference's content, and stretches it back before correlating.
+3. Computes MFCC fingerprints and correlates them (per-coefficient z-score, overlap normalization, parabolic sub-frame peak refinement). Every delay is reported at the middle of its window, in reference time.
+4. Follows the delay trend from the windows that cleared `confidence_threshold`. A window that does not correlate, or leaves the trend by more than 20% of the window's length, is measured again:
+   - first **where the trend puts it**; if that matches, it is kept;
+   - otherwise (or when there is no trend yet) with a **wide search**: up to 240 s of dub on each side of where it should be, counting only positions where the whole reference window lies inside the dub. The better read is kept. This is what finds recaps or removed openings, which move everything after them by more than the ~50 s a single window can see.
+
+   The trend comes first because content that repeats (the same music cue minutes later) can outscore the right match in a wide search.
+5. Keeps every read inside the files.
+
+### Correlation score
+
+Each window gets a score from 0 to 100. Real dubbed content (different dialogue, shared music and effects) often scores well below 100 even when the match is correct, so a window below `confidence_threshold` (20 by default) still counts when another window landed on the same delay.
+
+## Phase 2: Verdict
+
+1. **Reliable windows**: a window counts when its score clears `confidence_threshold`, or when another window landed on the same delay (within 25 ms). Unrelated audio puts each window's peak somewhere random, so windows that are neither are left out of everything below.
+2. **Drift** if a frame-rate conversion was found in Phase 0. The conversion is taken out of every window (between 25/23.976 and 25/24, only 0.1% apart, the one that leaves the flattest rest). If the rest is flat, the delays are fitted to a line for the exact speed, `atempo` and the delay left after it. If it still jumps, the dub was also edited: the jumps are reported on top of the conversion, sized for the dub once its tempo is corrected.
+3. **Unrelated** if fewer than 3 windows are reliable.
+4. **Constant** if all reliable windows are within 100 ms of their median, they are at least half of the windows, and the confidence score reaches `constant_confidence_percent`. A single window up to 250 ms off, with the windows on both sides agreeing, does not prevent it; it is reported for review instead.
+5. **Drift** (small, no conversion) if the reliable windows lie on a line, each one within 100 ms of it, the line moves by more than 100 ms across the file, and every interval moves by what the slope predicts.
+6. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
+7. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
+
+Thresholds are in milliseconds, not milliseconds per second, so the verdict does not depend on how long the file is or how far apart the windows are.
+
+### Confidence level
+
+- Computed over the reliable windows only, against their median delay.
+- Starts at 20 points; the other 80 are shared among the windows, each multiplied by `1.0`, `0.95`, `0.85`, `0.70` or `0.0` depending on how far it is from the median (25 / 50 / 75 / 100 ms / more).
+- **>= 95%** is needed for a constant delay.
+
+### Why a single window can be slightly off
+
+A stretch with only dialogue shares little sound between two languages. The correlation then lines up one language's syllables with the other's, 100-300 ms off, while the music and effects underneath, when there are any, still sit at the right delay. Checked on real pairs with short probes and spectrograms: the measured delay swings back and forth every few seconds instead of holding a new value, which is what a real cut would do. That is why such a window is pointed out for review rather than treated as a jump.
+
+## Phase 3: Locating the jumps
+
+For a progressive delay, each jump is first known only to lie between two windows minutes apart. It is then located by **alignment, not by looking for silence**: a jump can sit between two scenes that run straight into each other, with no pause at all. Before the jump the reference matches the dub moved by the delay before it (A); after it, by the delay after it (B).
+
+1. **Bisection**: a 20 s probe in the middle of the bracket says whether that point still matches A or already matches B, until the bracket is 40 s wide. A probe that matches neither (only dialogue, silence) is moved a little to either side.
+2. **Frame by frame**: over what is left, the reference is compared with the dub moved by A and with the dub moved by B, one MFCC frame (~12 ms) at a time, and the jump is placed where the reference stops matching A better and starts matching B better. When the dub lacks part of the reference (a positive jump), that missing stretch matches neither and is left out of the comparison. Silence is counted for what it is: silence on one side against clearly louder sound on the other is a mismatch, and silence on both says nothing. Otherwise the pause between two scenes that only one file has "matches" the quiet ambience in the other and puts the jump seconds off.
+3. **Span**: where the reference around the point matches neither alignment, the point could be anywhere there. The tool then reports the whole stretch and marks the point as approximate.
+
+On top of a frame-rate conversion the same search runs on the dub with its tempo corrected: it is read at the converted speed and its MFCC frames are stretched back, as the analysis windows do.
+
+How well it does: on the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of it. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.
+
+## Phase 4: Intro, ending and content checks
+
+The windows only sample the file, and a window still matches when part of it differs. These checks look closer at the edges and, for a constant delay, at the whole file. They add notes; they never change the verdict.
+
+### Edge windows that measured nothing
+
+When the first or last window measures nothing while the one next to it does, the intro or the ending likely differs between the files (a dubbed opening song, other credits).
+
+### Edge probes
+
+A window over different credits shorter than itself can still match on the rest. So when the edge window does measure, the outermost 20 s both files have content in are also probed at that window's delay; if they do not match, and are not silent on both sides, the intro or ending is reported as not matching. Not done on top of a frame-rate conversion.
+
+### Content sweep (constant delay only)
+
+The whole file is probed, 20 s at a time, at the constant delay, so a replaced scene, or other credits followed by content both files share, is also found.
+
+A probe's score alone cannot tell other content from a stretch with only dialogue, which in two languages does not match either: on real pairs, such stretches last up to two minutes. Where its correlation peaks can:
+
+- with only dialogue, the music and effects underneath are shared and the peak stays within about 300 ms of the delay;
+- with other content, it lands seconds away.
+
+Each probe searches 5 s to either side. Two probes in a row (40 s) peaking more than 500 ms away make a stretch; silence on both sides breaks it. The stretch given is where the probes are sure; the content that differs can reach up to 20 s further on either side. A stretch an edge note already covers is not repeated.
+
+The 500 ms threshold was set on one real film, where dialogue moved the peak up to ~320 ms and only 2 of 325 probes went further, never two in a row.
+
+## Symmetry
+
+Swapping the two files gives every delay and jump with the opposite sign and the frame-rate conversion the other way round (`23.976 -> 24 fps` becomes `24 -> 23.976 fps`). The regression corpus checks this for every case (see [development.md](development.md#regression-corpus)).
+
+## Cost
+
+How many correlations an analysis runs, measured on real pairs:
+
+| Verdict | Length | Correlations |
+|---|---|---|
+| constant | 51 min | 174 (27 decide the verdict; the rest are the content sweep and edge probes) |
+| constant | 109 min | 317 |
+| progressive, 5 jumps | 45 min | 46 |
+| drift | 46 min | 25 |
+| unrelated | 65 min | 35 (every window fails, so most are retried) |
+
+The frame-rate check is always 15 (five speeds, three windows each). The content sweep is about 85% of a constant analysis. The probes of the frame-rate check and of the content sweep are independent and run four at a time in threads (processes were slower: starting each one costs more than it saves).
