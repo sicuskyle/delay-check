@@ -116,6 +116,16 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_differing is not None and len(result.differing) != expected_differing:
         return "FAIL", f"expected {expected_differing} differing stretch(es), got {found}"
 
+    # Likewise for sound only the reference has at an edge.
+    uncovered = [stretch["edge"] for stretch in result.uncovered]
+    if uncovered:
+        found += ", uncovered " + ", ".join(
+            f"{s['edge']} {s['start_sec']:.1f}-{s['end_sec']:.1f}s" for s in result.uncovered
+        )
+    expected_uncovered = case.get("uncovered")
+    if expected_uncovered is not None and uncovered != expected_uncovered:
+        return "FAIL", f"expected uncovered edges {expected_uncovered}, got {found}"
+
     return "PASS", found
 
 
@@ -138,9 +148,10 @@ def swapped(case: dict) -> dict:
       (times the ratio, with a conversion) plus the delay before it (the
       start delay and the jumps before);
     - the drift percent is left out (measured against the other file, its
-      value changes slightly), and so are the unmatched edges: content on
-      only one side (a recap) is an intro that does not match one way and
-      plain extra content the other.
+      value changes slightly), and so are the unmatched and uncovered
+      edges: content on only one side (a recap) is an intro that does not
+      match, or sound the dub lacks, one way and plain extra content the
+      other.
     """
     mirror = dict(case)
     mirror["name"] = f"{case['name']} (swapped)"
@@ -168,7 +179,7 @@ def swapped(case: dict) -> dict:
         mirror["start_delay_ms"] = round(-case["start_delay_ms"] / ratio)
     else:
         mirror.pop("step_positions_dub_sec", None)
-    for key in ("drift_percent", "unmatched_edges", "both_ways"):
+    for key in ("drift_percent", "unmatched_edges", "uncovered", "both_ways"):
         mirror.pop(key, None)
     return mirror
 

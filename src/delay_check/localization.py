@@ -87,6 +87,10 @@ SWEEP_SEARCH_SEC = 5.0
 SWEEP_OFF_MS = 500
 SWEEP_MIN_PROBES = 2
 
+# Sound only the reference has at an edge (see uncovered_sound) is pointed
+# out from this much of it (s); less is a click or the tail of a fade.
+UNCOVERED_MIN_SOUND_SEC = 0.5
+
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
     """duration_sec of audio from start_sec, padded with silence where it
@@ -191,6 +195,42 @@ async def edge_matches(files: _Files, edge: str, delay_ms: float) -> tuple[bool,
         return True, span
     side = await _probe(files, start + PROBE_SEC / 2, delay_ms, delay_ms)
     return side is not None, span
+
+
+def uncovered_sound(
+    files: _Files, start_delay_ms: float, end_delay_ms: float,
+) -> list[dict]:
+    """Where the reference has sound the dub has nothing for once the delay
+    is applied: before the dub's first moment (a positive start delay, where
+    silence is added) and after its last (the dub ends earlier). A logo or
+    an intro only the reference has is then silent under the dubbed audio.
+
+    Returns [{"edge": "start"|"end", "start_sec", "end_sec"}] in the
+    reference, from the first to the last frame with sound, for each edge
+    with at least UNCOVERED_MIN_SOUND_SEC of it. What the dub has and the
+    reference lacks is cut and not reported: the video does not show it.
+    """
+    regions = (
+        ("start", 0.0, start_delay_ms / 1000),
+        ("end", files.dub_sec + end_delay_ms / 1000, files.ref_sec),
+    )
+    found = []
+    frame_sec = files.hop / files.sr
+    for edge, first, last in regions:
+        first, last = max(first, 0.0), min(last, files.ref_sec)
+        if last - first < UNCOVERED_MIN_SOUND_SEC:
+            continue
+        loud = np.flatnonzero(
+            _levels(files.ref_audio(first, last - first), files.hop) >= SILENT_DBFS
+        )
+        if len(loud) * frame_sec < UNCOVERED_MIN_SOUND_SEC:
+            continue
+        found.append({
+            "edge": edge,
+            "start_sec": first + loud[0] * frame_sec,
+            "end_sec": min(first + (loud[-1] + 1) * frame_sec, last),
+        })
+    return found
 
 
 def _both_silent(files: _Files, ref_start: float, delay_ms: float) -> bool:

@@ -15,7 +15,9 @@ from delay_check.drift import (
     KNOWN_CONVERSIONS, analyze_timebase_drift, detect_progressive_delay, drift_from_fit,
 )
 from delay_check.fileinfo import FileInfo
-from delay_check.localization import _Files, differing_stretches, edge_matches, locate_steps
+from delay_check.localization import (
+    _Files, differing_stretches, edge_matches, locate_steps, uncovered_sound,
+)
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
 from delay_check.windowing import segment_delays
@@ -72,6 +74,11 @@ class AnalysisResult:
     # at that delay (a replaced scene, other credits), as {"start_sec",
     # "end_sec"} in the reference; see localization.differing_stretches.
     differing: list[dict] = field(default_factory=list)
+    # Sound the reference has before the dub starts or after it ends, once
+    # the delay is applied: the dub is silent there (a logo, an intro only
+    # the reference has). {"edge", "start_sec", "end_sec"} in the
+    # reference; see localization.uncovered_sound.
+    uncovered: list[dict] = field(default_factory=list)
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -302,6 +309,44 @@ async def _check_edge_probes(ref_sample, dub_sample, result: AnalysisResult) -> 
     result.unmatched_edges.sort(key=lambda edge: edge["edge"] != "start")
 
 
+def _applied_delays(result: AnalysisResult) -> tuple[float, float, float] | None:
+    """(start delay, end delay, ratio) once every correction is applied:
+    the delays at the first and last moment of the dub, on its corrected
+    time scale (see localization._Files). None when there is no correction
+    to apply (unrelated, not constant) or what is left after a conversion
+    is unknown.
+    """
+    if result.verdict is Verdict.CONSTANT:
+        return result.median_delay_ms, result.median_delay_ms, 1.0
+    progressive = result.progressive
+    if result.verdict is Verdict.PROGRESSIVE:
+        return (
+            progressive["start_delay_ms"],
+            progressive["start_delay_ms"] + progressive["total_jump_ms"], 1.0,
+        )
+    if result.verdict is Verdict.DRIFT and result.drift is not None:
+        ratio = result.drift["ratio"]
+        if progressive is not None:
+            return (
+                progressive["start_delay_ms"],
+                progressive["start_delay_ms"] + progressive["total_jump_ms"], ratio,
+            )
+        if "delay_after_tempo_ms" in result.drift:
+            delay = result.drift["delay_after_tempo_ms"]
+            return delay, delay, ratio
+    return None
+
+
+def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
+    """Fills result.uncovered (see localization.uncovered_sound)."""
+    delays = _applied_delays(result)
+    if delays is None:
+        return
+    start_delay, end_delay, ratio = delays
+    files = _Files(ref_sample, dub_sample, ratio)
+    result.uncovered = uncovered_sound(files, start_delay, end_delay)
+
+
 # Messages for each stage after the windows (see on_stage in analyze()).
 STAGE_SPEED = "Checking for a frame-rate conversion..."
 STAGE_JUMPS = "Locating the jumps..."
@@ -383,6 +428,7 @@ async def run(
     try:
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
+        _check_uncovered(ref_sample, dub_sample, result)
     except AudioProcessingError as e:
         logging.error(f"Could not check the intro, the ending or the content: {e}")
     return result

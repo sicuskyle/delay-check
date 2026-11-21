@@ -4,7 +4,7 @@ import soundfile as sf
 
 from delay_check.localization import (
     _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
-    locate_steps, switch_scores, switch_span, uninformative_span,
+    locate_steps, switch_scores, switch_span, uncovered_sound, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -293,3 +293,59 @@ class TestDifferingStretches:
 
         with pytest.raises(AnalysisCancelled):
             await differing_stretches(files, 0.0, should_stop=lambda: True)
+
+
+class TestUncoveredSound:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    def test_a_logo_only_the_reference_has(self, tmp_path):
+        # 2 s of silence, then a 3 s logo, then the programme both have:
+        # the dub starts 5 s into the reference (delay +5000).
+        programme = _programme(60.0)
+        logo = _programme(3.0, seed=5)
+        ref = np.r_[np.zeros(2 * SR, dtype=np.float32), logo, programme]
+        files = self._files(tmp_path, ref, programme)
+
+        [stretch] = uncovered_sound(files, 5000.0, 5000.0)
+
+        assert stretch["edge"] == "start"
+        assert stretch["start_sec"] == pytest.approx(2.0, abs=0.05)
+        assert stretch["end_sec"] == pytest.approx(5.0, abs=0.05)
+
+    def test_silence_the_dub_lacks_is_not_reported(self, tmp_path):
+        programme = _programme(60.0)
+        ref = np.r_[np.zeros(5 * SR, dtype=np.float32), programme]
+        files = self._files(tmp_path, ref, programme)
+
+        assert uncovered_sound(files, 5000.0, 5000.0) == []
+
+    def test_an_ending_only_the_reference_has(self, tmp_path):
+        programme = _programme(60.0)
+        files = self._files(tmp_path, programme, programme[: 50 * SR])
+
+        [stretch] = uncovered_sound(files, 0.0, 0.0)
+
+        assert stretch["edge"] == "end"
+        assert stretch["start_sec"] == pytest.approx(50.0, abs=0.05)
+        assert stretch["end_sec"] == pytest.approx(60.0, abs=0.05)
+
+    def test_what_only_the_dub_has_is_cut_and_not_reported(self, tmp_path):
+        # Negative delay: the dub has 5 s the reference lacks at the start,
+        # and runs on after the reference ends.
+        programme = _programme(60.0)
+        files = self._files(tmp_path, programme[5 * SR: 50 * SR], programme)
+
+        assert uncovered_sound(files, -5000.0, -5000.0) == []
+
+    def test_the_end_follows_the_last_delay(self, tmp_path):
+        # The dub is 2 s shorter, and a jump of +2000 accounts for it: the
+        # reference has nothing left over at the end.
+        programme = _programme(60.0)
+        dub = np.r_[programme[: 30 * SR], programme[32 * SR:]]
+        files = self._files(tmp_path, programme, dub)
+
+        assert uncovered_sound(files, 0.0, 2000.0) == []

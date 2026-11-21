@@ -190,6 +190,20 @@ def _report_differing(result) -> None:
         )
 
 
+def _report_uncovered(result) -> None:
+    for stretch in result.uncovered:
+        before = "before the dub starts" if stretch["edge"] == "start" else "after the dub ends"
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+        )
+        print(
+            f"\n Note: the reference has sound at {span}, {before}: once corrected,\n"
+            " the dub is silent there. If it is a logo or an intro, add it to the dub\n"
+            " by hand."
+        )
+
+
 async def delay_check():
     try:
         ref_file, dub_file = initargs()
@@ -216,6 +230,7 @@ async def delay_check():
         _report_isolated_windows(result)
         _report_unmatched_edges(result)
         _report_differing(result)
+        _report_uncovered(result)
         return delay
 
     except (FileValidationError, AudioProcessingError) as e:

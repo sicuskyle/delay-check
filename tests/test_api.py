@@ -339,7 +339,7 @@ class TestRun:
 
         monkeypatch.setattr(api, "measure", fake_measure)
         monkeypatch.setattr(api, "locate_steps", locate)
-        monkeypatch.setattr(api, "_Files", lambda ref, dub: None)
+        monkeypatch.setattr(api, "_Files", lambda ref, dub, ratio=1.0: ratio)
 
         async def edges_match(files, edge, delay_ms):
             return True, (0.0, 20.0)
@@ -350,6 +350,13 @@ class TestRun:
             return []
 
         monkeypatch.setattr(api, "differing_stretches", nothing_differs)
+        self.uncovered_calls = []
+
+        def record_uncovered(files, start_delay_ms, end_delay_ms):
+            self.uncovered_calls.append((files, start_delay_ms, end_delay_ms))
+            return []
+
+        monkeypatch.setattr(api, "uncovered_sound", record_uncovered)
 
     @pytest.mark.asyncio
     async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(
@@ -370,6 +377,52 @@ class TestRun:
         result = await api.run("ref.wav", "dub.wav")
 
         assert result.differing == [{"start_sec": 3000.0, "end_sec": 3060.0}]
+
+    @pytest.mark.asyncio
+    async def test_sound_the_dub_lacks_is_checked_at_the_constant_delay(self, monkeypatch):
+        constant = [dict(s, Delay=120) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+
+        await api.run("ref.wav", "dub.wav")
+        assert self.uncovered_calls == [(1.0, 120, 120)]
+
+        def logo_at_the_start(files, start_delay_ms, end_delay_ms):
+            return [{"edge": "start", "start_sec": 0.0, "end_sec": 0.12}]
+
+        monkeypatch.setattr(api, "uncovered_sound", logo_at_the_start)
+        result = await api.run("ref.wav", "dub.wav")
+        assert result.uncovered == [{"edge": "start", "start_sec": 0.0, "end_sec": 0.12}]
+
+    @pytest.mark.asyncio
+    async def test_sound_the_dub_lacks_is_checked_after_every_jump(self, monkeypatch):
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
+            return progressive["steps"]
+
+        self._patch(monkeypatch, self._STEPPED, fake_locate)
+
+        await api.run("ref.wav", "dub.wav")
+
+        assert self.uncovered_calls == [(1.0, 0, 2000)]
+
+    @pytest.mark.asyncio
+    async def test_sound_the_dub_lacks_is_not_checked_without_a_correction(self, monkeypatch):
+        unrelated = [
+            dict(s, Score=3.0, Delay=1000 * i) for i, s in enumerate(self._STEPPED)
+        ]
+        self._patch(monkeypatch, unrelated, None)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.UNRELATED
+        assert self.uncovered_calls == []
+
+    def test_a_conversion_is_checked_on_the_corrected_dub(self):
+        result = api.AnalysisResult(
+            segments=[], verdict=Verdict.DRIFT,
+            drift={"ratio": 25 / 24, "delay_after_tempo_ms": -40},
+        )
+
+        assert api._applied_delays(result) == (-40, -40, 25 / 24)
 
     @pytest.mark.asyncio
     async def test_stages_after_the_windows_are_announced_in_order(self, monkeypatch):

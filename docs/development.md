@@ -77,9 +77,10 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 | `drift_percent`, `conversion` | The speed difference and the frame-rate conversion named |
 | `unmatched_edges` | Which edges are reported as not matching (`["start"]`, `["end"]`, ...) |
 | `differing` | How many stretches the content sweep reports |
+| `uncovered` | Which edges have sound the dub lacks once corrected (`["start"]`, `["end"]`, ...) |
 | `both_ways` | Also run with reference and dubbed swapped, expecting the mirrored answer |
 
-The output always shows the edge notes and the stretches found, even when a case does not check them, so a warning nobody expected stands out.
+The output always shows the edge notes, the stretches found and the sound the dub lacks, even when a case does not check them, so a warning nobody expected stands out.
 
 ## Synthetic cases
 

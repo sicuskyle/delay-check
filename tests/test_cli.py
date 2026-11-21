@@ -129,6 +129,20 @@ class TestDelayCheckOutcomes:
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in out
 
     @pytest.mark.asyncio
+    async def test_sound_only_the_reference_has_is_pointed_out(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000] * 7, confidence_percent=100.0,
+            uncovered=[{"edge": "start", "start_sec": 2.0, "end_sec": 5.0}],
+        )
+
+        result = await cli.delay_check()
+
+        assert result == 5000
+        out = capsys.readouterr().out
+        assert "sound at 00:00:02.000 - 00:00:05.000, before the dub starts" in out
+
+    @pytest.mark.asyncio
     async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=11,

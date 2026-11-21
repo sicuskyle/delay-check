@@ -84,6 +84,10 @@ When the first or last window measures nothing while the one next to it does, th
 
 A window over different credits shorter than itself can still match on the rest. So when the edge window does measure, the outermost 20 s both files have content in are also probed at that window's delay; if they do not match, and are not silent on both sides, the intro or ending is reported as not matching. Not done on top of a frame-rate conversion.
 
+### Sound the dub lacks at the edges
+
+Once every correction is applied (the constant delay; the start delay and every jump; the conversion and the delay left after it), the reference can run before the dub's first moment or after its last. The dub is silent there, so a logo or an intro only the reference has is not heard with the dubbed audio. When the reference has at least 0.5 s of sound (above -55 dBFS, the silence level the jump locator uses) in that stretch, it is reported from its first to its last frame with sound. What only the dub has is cut by the correction and not reported. Not done for `not_constant` or `unrelated`, which have no correction to apply.
+
 ### Content sweep (constant delay only)
 
 The whole file is probed, 20 s at a time, at the constant delay, so a replaced scene, or other credits followed by content both files share, is also found.

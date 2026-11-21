@@ -119,9 +119,23 @@ def _differing_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _uncovered_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"The reference has sound at {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}, "
+        f"{'before the dub starts' if stretch['edge'] == 'start' else 'after the dub ends'}: "
+        "once corrected, the dub is silent there. If it is a logo or an intro, add it to "
+        "the dub by hand."
+        for stretch in result.uncovered
+    ]
+
+
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
-    summary.details += _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
+    summary.details += (
+        _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
+        + _uncovered_lines(result)
+    )
     return summary
 
 
