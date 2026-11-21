@@ -88,6 +88,10 @@ A window over different credits shorter than itself can still match on the rest.
 
 Once every correction is applied (the constant delay; the start delay and every jump; the conversion and the delay left after it), the reference can run before the dub's first moment or after its last. The dub is silent there, so a logo or an intro only the reference has is not heard with the dubbed audio. When the reference has at least 0.5 s of sound (above -55 dBFS, the silence level the jump locator uses) in that stretch, it is reported from its first to its last frame with sound. What only the dub has is cut by the correction and not reported. Not done for `not_constant` or `unrelated`, which have no correction to apply.
 
+### Sound left over in the dub at the edges
+
+The opposite case: once corrected, the dub still has sound where the reference is silent, before the reference's first sound or after its last. With a negative delay the correction cuts what the dub has before the reference starts, but when the reference opens with a moment of silence, the tail of the dub's own intro still plays over it. The first and last sound of the reference are looked for within 5 minutes of each end; the dub's sound in between is reported when it has at least 0.25 s above -70 dBFS (over the reference's silence even faint sound is heard; on a real episode the tail of an intro only the dub had faded from -49 to -110 dBFS). The stretch runs from the dub's first sound to the reference's first sound, faint tail included, but when the dub has a pause before that, it stops inside it, 40 ms short of its far edge (or in its middle, if shorter), so as not to clip the dub's content when it starts a little earlier: levels are averaged over ~46 ms, which blurs a faint onset, and `delay-sync` rounds the mute to whole frames. It is given both in the dub file as it is and where it lands once corrected, for `delay-sync --mute`.
+
 ### Content sweep (constant delay only)
 
 The whole file is probed, 20 s at a time, at the constant delay, so a replaced scene, or other credits followed by content both files share, is also found.

@@ -357,6 +357,7 @@ class TestRun:
             return []
 
         monkeypatch.setattr(api, "uncovered_sound", record_uncovered)
+        monkeypatch.setattr(api, "leftover_sound", lambda files, start, end: [])
 
     @pytest.mark.asyncio
     async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(
@@ -392,6 +393,26 @@ class TestRun:
         monkeypatch.setattr(api, "uncovered_sound", logo_at_the_start)
         result = await api.run("ref.wav", "dub.wav")
         assert result.uncovered == [{"edge": "start", "start_sec": 0.0, "end_sec": 0.12}]
+
+    @pytest.mark.asyncio
+    async def test_sound_left_over_in_the_dub_is_noted(self, monkeypatch):
+        constant = [dict(s, Delay=-5000) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+        seen = []
+        stretch = {
+            "edge": "start", "start_sec": 0.0, "end_sec": 1.0,
+            "dub_start_sec": 5.0, "dub_end_sec": 6.0,
+        }
+
+        def leftover(files, start_delay_ms, end_delay_ms):
+            seen.append((start_delay_ms, end_delay_ms))
+            return [stretch]
+
+        monkeypatch.setattr(api, "leftover_sound", leftover)
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert seen == [(-5000, -5000)]
+        assert result.leftover == [stretch]
 
     @pytest.mark.asyncio
     async def test_sound_the_dub_lacks_is_checked_after_every_jump(self, monkeypatch):

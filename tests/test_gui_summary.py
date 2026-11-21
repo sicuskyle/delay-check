@@ -163,6 +163,19 @@ class TestDescribe:
         assert summary.ok
         assert "sound at 00:50:00.000 - 00:51:00.000, after the dub ends" in _text(summary)
 
+    def test_sound_left_over_in_the_dub_is_pointed_out(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=-5000,
+            correlated_delays=[-5000], confidence_percent=100.0,
+            leftover=[{
+                "edge": "start", "start_sec": 0.0, "end_sec": 1.0,
+                "dub_start_sec": 5.0, "dub_end_sec": 6.0,
+            }],
+        ))
+
+        assert "The dub has sound at 00:00:05.000 - 00:00:06.000" in _text(summary)
+        assert "clean start" in _text(summary)
+
     def test_drift_names_the_conversion_and_the_delay_left_after_it(self):
         drift = dict(_DRIFT, conversion="25 -> 23.976 fps", delay_after_tempo_ms=-40)
         summary = describe(AnalysisResult(segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=drift))

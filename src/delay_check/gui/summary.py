@@ -130,11 +130,25 @@ def _uncovered_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _leftover_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"The dub has sound at {ms_to_timestamp(sec_to_ms(stretch['dub_start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['dub_end_sec']))} "
+        f"({ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} once corrected) while the "
+        f"reference is still silent, "
+        f"{'before its first sound' if stretch['edge'] == 'start' else 'after its last sound'}. "
+        "Mute that part of the dub for a clean "
+        f"{'start' if stretch['edge'] == 'start' else 'ending'}."
+        for stretch in result.leftover
+    ]
+
+
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
         _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
-        + _uncovered_lines(result)
+        + _uncovered_lines(result) + _leftover_lines(result)
     )
     return summary
 

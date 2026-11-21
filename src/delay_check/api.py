@@ -16,7 +16,7 @@ from delay_check.drift import (
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
-    _Files, differing_stretches, edge_matches, locate_steps, uncovered_sound,
+    _Files, differing_stretches, edge_matches, leftover_sound, locate_steps, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
@@ -79,6 +79,12 @@ class AnalysisResult:
     # the reference has). {"edge", "start_sec", "end_sec"} in the
     # reference; see localization.uncovered_sound.
     uncovered: list[dict] = field(default_factory=list)
+    # The opposite: sound the dub still has once corrected where the
+    # reference is silent, before its first sound or after its last (the
+    # rest of an intro only the dub has). Muting it leaves the edge clean.
+    # Also has "dub_start_sec"/"dub_end_sec" in the dub file as it is; see
+    # localization.leftover_sound.
+    leftover: list[dict] = field(default_factory=list)
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -338,13 +344,15 @@ def _applied_delays(result: AnalysisResult) -> tuple[float, float, float] | None
 
 
 def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
-    """Fills result.uncovered (see localization.uncovered_sound)."""
+    """Fills result.uncovered and result.leftover (see
+    localization.uncovered_sound and leftover_sound)."""
     delays = _applied_delays(result)
     if delays is None:
         return
     start_delay, end_delay, ratio = delays
     files = _Files(ref_sample, dub_sample, ratio)
     result.uncovered = uncovered_sound(files, start_delay, end_delay)
+    result.leftover = leftover_sound(files, start_delay, end_delay)
 
 
 # Messages for each stage after the windows (see on_stage in analyze()).

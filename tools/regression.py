@@ -126,6 +126,17 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_uncovered is not None and uncovered != expected_uncovered:
         return "FAIL", f"expected uncovered edges {expected_uncovered}, got {found}"
 
+    # And for sound the dub has where the reference is still silent.
+    leftover = [stretch["edge"] for stretch in result.leftover]
+    if leftover:
+        found += ", leftover " + ", ".join(
+            f"{s['edge']} {s['dub_start_sec']:.1f}-{s['dub_end_sec']:.1f}s in the dub"
+            for s in result.leftover
+        )
+    expected_leftover = case.get("leftover")
+    if expected_leftover is not None and leftover != expected_leftover:
+        return "FAIL", f"expected leftover edges {expected_leftover}, got {found}"
+
     return "PASS", found
 
 
@@ -179,7 +190,7 @@ def swapped(case: dict) -> dict:
         mirror["start_delay_ms"] = round(-case["start_delay_ms"] / ratio)
     else:
         mirror.pop("step_positions_dub_sec", None)
-    for key in ("drift_percent", "unmatched_edges", "uncovered", "both_ways"):
+    for key in ("drift_percent", "unmatched_edges", "uncovered", "leftover", "both_ways"):
         mirror.pop(key, None)
     return mirror
 

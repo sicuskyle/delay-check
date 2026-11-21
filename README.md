@@ -90,7 +90,7 @@ python -m delay_check.gui
 
 Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the bar follows the windows, and the status line names each step that has no windows (the frame-rate check before them; locating the jumps and checking the content after them). The same button cancels it; closing the window cancels it too.
 
-The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks at the start or the end).
+The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
 
 After an analysis, **Details...** opens a separate window. At the top, the **Whole audio** section has its own one-row list (span, constant delay, confidence and correlated windows) and compares the two complete files; below it is the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried), and selecting one compares just that window. Either way the waveforms appear at the bottom, reference above dubbed. **Compare as is** shows them as they are in the files and **Compare with measured delay** shifts the dubbed audio by the delay: the window's own for a window, the constant delay for the whole audio (not offered when no constant delay was found). Scroll to zoom and drag to move; both waveforms move together.
 
@@ -197,7 +197,15 @@ When the reference has extra content at the start (a logo, an intro the dub lack
  the dub is silent there. If it is a logo or an intro, add it to the dub by hand.
 ```
 
-What only the dub has is cut by the correction and not pointed out: the video does not show it.
+What only the dub has is cut by the correction. But when the reference opens with a moment of silence, the end of what only the dub has can still play over it: the sync is right, the start is not clean. The tool points that out, in the dub as it is and where it lands once corrected:
+
+```
+ Note: the dub has sound at 00:00:05.030 - 00:00:06.000 (00:00:00.000 - 00:00:00.970 once corrected) while the
+ reference is still silent, before its first sound. Mute that part of the dub for a clean
+ start.
+```
+
+`delay-sync --mute` does that without moving anything. The same goes for the ending.
 
 ### Content that differs in the middle
 

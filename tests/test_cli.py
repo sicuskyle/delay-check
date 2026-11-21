@@ -143,6 +143,23 @@ class TestDelayCheckOutcomes:
         assert "sound at 00:00:02.000 - 00:00:05.000, before the dub starts" in out
 
     @pytest.mark.asyncio
+    async def test_sound_left_over_in_the_dub_is_pointed_out(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=-5000,
+            correlated_delays=[-5000] * 7, confidence_percent=100.0,
+            leftover=[{
+                "edge": "start", "start_sec": 0.0, "end_sec": 1.0,
+                "dub_start_sec": 5.0, "dub_end_sec": 6.0,
+            }],
+        )
+
+        await cli.delay_check()
+
+        out = capsys.readouterr().out
+        assert "the dub has sound at 00:00:05.000 - 00:00:06.000" in out
+        assert "(00:00:00.000 - 00:00:01.000 once corrected)" in out
+
+    @pytest.mark.asyncio
     async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=11,

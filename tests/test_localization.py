@@ -4,7 +4,8 @@ import soundfile as sf
 
 from delay_check.localization import (
     _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
-    locate_steps, switch_scores, switch_span, uncovered_sound, uninformative_span,
+    leftover_sound, locate_steps, switch_scores, switch_span, uncovered_sound,
+    uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -349,3 +350,84 @@ class TestUncoveredSound:
         files = self._files(tmp_path, programme, dub)
 
         assert uncovered_sound(files, 0.0, 2000.0) == []
+
+
+class TestLeftoverSound:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @staticmethod
+    def _silence(seconds):
+        return np.zeros(int(seconds * SR), dtype=np.float32)
+
+    def test_the_tail_of_an_intro_only_the_dub_has(self, tmp_path):
+        # The reference: 1 s of silence, then the programme. The dub: a 6 s
+        # intro of its own, then the programme (delay -5000). Once 5 s are
+        # cut, the intro's last second plays over the reference's silence.
+        programme = _programme(60.0)
+        ref = np.r_[self._silence(1.0), programme]
+        dub = np.r_[_programme(6.0, seed=5), programme]
+        files = self._files(tmp_path, ref, dub)
+
+        [stretch] = leftover_sound(files, -5000.0, -5000.0)
+
+        assert stretch["edge"] == "start"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx((0.0, 1.0), abs=0.05)
+        assert (stretch["dub_start_sec"], stretch["dub_end_sec"]) == pytest.approx(
+            (5.0, 6.0), abs=0.05
+        )
+
+    def test_stops_where_the_dub_falls_quiet_before_its_content(self, tmp_path):
+        # The dub's intro ends at 5.8 s, a pause, and its content starts at
+        # 6 s, 0.1 s before the reference's first sound lands there: the
+        # stretch stops inside the pause, not at the reference's first sound.
+        programme = _programme(60.0)
+        ref = np.r_[self._silence(1.1), programme[int(0.1 * SR):]]
+        dub = np.r_[_programme(5.8, seed=5), self._silence(0.2), programme]
+        files = self._files(tmp_path, ref, dub)
+
+        [stretch] = leftover_sound(files, -5000.0, -5000.0)
+
+        assert stretch["dub_start_sec"] == pytest.approx(5.0, abs=0.05)
+        assert 5.85 < stretch["dub_end_sec"] < 5.95
+
+    def test_an_ending_starts_inside_the_dub_pause(self, tmp_path):
+        # The mirror: the dub's content ends 0.1 s after the reference's
+        # last sound, a pause, then sound of its own until the end.
+        programme = _programme(60.0)
+        ref = np.r_[programme[: int(59.9 * SR)], self._silence(1.1)]
+        dub = np.r_[programme, self._silence(0.2), _programme(0.8, seed=5)]
+        files = self._files(tmp_path, ref, dub)
+
+        [stretch] = leftover_sound(files, 0.0, 0.0)
+
+        assert 60.05 < stretch["dub_start_sec"] < 60.15
+        assert stretch["dub_end_sec"] == pytest.approx(61.0, abs=0.05)
+
+    def test_silence_in_both_is_not_reported(self, tmp_path):
+        programme = _programme(60.0)
+        ref = np.r_[self._silence(1.0), programme]
+        dub = np.r_[_programme(5.0, seed=5), self._silence(1.0), programme]
+        files = self._files(tmp_path, ref, dub)
+
+        assert leftover_sound(files, -5000.0, -5000.0) == []
+
+    def test_an_ending_the_dub_runs_on_with(self, tmp_path):
+        # The reference ends in 2 s of silence; the dub keeps sounding there.
+        programme = _programme(60.0)
+        ref = np.r_[programme, self._silence(2.0)]
+        dub = np.r_[programme, _programme(2.0, seed=5)]
+        files = self._files(tmp_path, ref, dub)
+
+        [stretch] = leftover_sound(files, 0.0, 0.0)
+
+        assert stretch["edge"] == "end"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx((60.0, 62.0), abs=0.05)
+
+    def test_a_silent_reference_has_nothing_to_compare(self, tmp_path):
+        files = self._files(tmp_path, self._silence(10.0), _programme(10.0))
+
+        assert leftover_sound(files, 0.0, 0.0) == []

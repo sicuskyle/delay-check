@@ -204,6 +204,24 @@ def _report_uncovered(result) -> None:
         )
 
 
+def _report_leftover(result) -> None:
+    for stretch in result.leftover:
+        where = "before its first sound" if stretch["edge"] == "start" else "after its last sound"
+        dub = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['dub_start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['dub_end_sec']))}"
+        )
+        corrected = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+        )
+        print(
+            f"\n Note: the dub has sound at {dub} ({corrected} once corrected) while the\n"
+            f" reference is still silent, {where}. Mute that part of the dub for a clean\n"
+            f" {'start' if stretch['edge'] == 'start' else 'ending'}."
+        )
+
+
 async def delay_check():
     try:
         ref_file, dub_file = initargs()
@@ -231,6 +249,7 @@ async def delay_check():
         _report_unmatched_edges(result)
         _report_differing(result)
         _report_uncovered(result)
+        _report_leftover(result)
         return delay
 
     except (FileValidationError, AudioProcessingError) as e:

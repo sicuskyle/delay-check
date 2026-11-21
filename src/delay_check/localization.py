@@ -91,6 +91,24 @@ SWEEP_MIN_PROBES = 2
 # out from this much of it (s); less is a click or the tail of a fade.
 UNCOVERED_MIN_SOUND_SEC = 0.5
 
+# How far (s) from each end of the reference its first and last sound are
+# looked for (see leftover_sound): an opening silence longer than this is
+# not a pause before the programme. Over the reference's silence, dub sound
+# from LEFTOVER_DBFS on is audible, and LEFTOVER_MIN_SOUND_SEC of it is
+# worth muting: on a real episode, the tail of an intro only the dub had
+# faded from -49 to -110 dBFS, with only 0.3 s above SILENT_DBFS.
+LEFTOVER_SEARCH_SEC = 300.0
+LEFTOVER_DBFS = -70.0
+LEFTOVER_MIN_SOUND_SEC = 0.25
+# A pause in the dub (see leftover_sound) is at least this many quiet
+# frames in a row (~35 ms); fewer are a dip in the sound.
+LEFTOVER_PAUSE_FRAMES = 3
+# The stretch stops this far (s) short of the far edge of that pause. The
+# levels are averaged over ~46 ms and blur where a faint onset starts: on a
+# real episode the edge landed 18 ms into the dub's content, and the mute
+# is then rounded to whole frames (up to 16 ms in AC3).
+LEFTOVER_PAUSE_MARGIN_SEC = 0.04
+
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
     """duration_sec of audio from start_sec, padded with silence where it
@@ -229,6 +247,97 @@ def uncovered_sound(
             "edge": edge,
             "start_sec": first + loud[0] * frame_sec,
             "end_sec": min(first + (loud[-1] + 1) * frame_sec, last),
+        })
+    return found
+
+
+def _loud_frames(audio: np.ndarray, hop: int, floor_dbfs: float = SILENT_DBFS) -> np.ndarray:
+    """Indices of the frames of audio at floor_dbfs or louder."""
+    return np.flatnonzero(_levels(audio, hop) >= floor_dbfs)
+
+
+def _last_run(flags: np.ndarray, begin: int, end: int) -> tuple[int, int] | None:
+    """(first, last + 1) of the last run of at least LEFTOVER_PAUSE_FRAMES
+    True in flags[begin:end], in flags' indices, or None. Shorter runs are
+    a dip in the sound, not a pause."""
+    padded = np.r_[False, flags[begin:end], False].astype(np.int8)
+    edges = np.flatnonzero(np.diff(padded))
+    runs = [(int(a) + begin, int(b) + begin) for a, b in zip(edges[::2], edges[1::2])]
+    runs = [run for run in runs if run[1] - run[0] >= LEFTOVER_PAUSE_FRAMES]
+    return runs[-1] if runs else None
+
+
+def leftover_sound(
+    files: _Files, start_delay_ms: float, end_delay_ms: float,
+) -> list[dict]:
+    """Where, once the delay is applied, the dub still has sound while the
+    reference is silent: before the reference's first sound or after its
+    last. With a negative delay the correction cuts what the dub has before
+    the reference starts, but what is left of the dub's own intro (the
+    tail of a logo, ambience) still plays over the reference's opening
+    silence. Muting it leaves the start clean without moving anything.
+
+    Returns [{"edge", "start_sec", "end_sec", "dub_start_sec",
+    "dub_end_sec"}]: the stretch in the reference (where it plays once
+    corrected) and in the dub file as it is, for each edge where the dub
+    has at least LEFTOVER_MIN_SOUND_SEC of sound (see LEFTOVER_DBFS). It
+    runs from the dub's first sound to the reference's first sound (at the
+    end, from the reference's last sound to the dub's last), so muting it
+    clears everything before the content both share, faint tail included;
+    but when the dub falls quiet before that, it stops in the middle of
+    that pause.
+    Only LEFTOVER_SEARCH_SEC from each end of the reference are searched
+    for its first and last sound.
+    """
+    frame_sec = files.hop / files.sr
+    span = min(LEFTOVER_SEARCH_SEC, files.ref_sec)
+    # The same floor on both sides: with a higher one for the reference, a
+    # fade-in shared by both files looked like the dub sounding first.
+    head = _loud_frames(files.ref_audio(0.0, span), files.hop, LEFTOVER_DBFS)
+    tail = _loud_frames(files.ref_audio(files.ref_sec - span, span), files.hop, LEFTOVER_DBFS)
+    if len(head) == 0:
+        return []
+    regions = (
+        ("start", start_delay_ms, max(start_delay_ms / 1000, 0.0), head[0] * frame_sec),
+        ("end", end_delay_ms, files.ref_sec - span + (tail[-1] + 1) * frame_sec,
+         min(files.ref_sec, files.dub_sec + end_delay_ms / 1000)),
+    )
+    found = []
+    for edge, delay_ms, first, last in regions:
+        if last - first < LEFTOVER_MIN_SOUND_SEC:
+            continue
+        levels = _levels(files.dub_audio(first - delay_ms / 1000, last - first), files.hop)
+        loud = np.flatnonzero(levels >= LEFTOVER_DBFS)
+        if len(loud) * frame_sec < LEFTOVER_MIN_SOUND_SEC:
+            continue
+        # Where the dub falls quiet between its own sound and the content
+        # both share, the stretch stops inside that pause, so as not to clip
+        # the dub's content when it starts a little before the reference's:
+        # LEFTOVER_PAUSE_MARGIN_SEC short of its far edge, or in its middle
+        # when it is shorter than that.
+        quiet = levels < LEFTOVER_DBFS
+        margin = LEFTOVER_PAUSE_MARGIN_SEC / frame_sec
+        if edge == "start":
+            pause = _last_run(quiet, loud[0] + 1, len(quiet))
+            start = first + loud[0] * frame_sec
+            if pause:
+                end = first + max((pause[0] + pause[1]) / 2, pause[1] - margin) * frame_sec
+            else:
+                end = last
+        else:
+            pause = _last_run(quiet[::-1], len(quiet) - loud[-1], len(quiet))
+            if pause:
+                # Reversed: the far edge (toward the shared content) is pause[1].
+                kept = max((pause[0] + pause[1]) / 2, pause[1] - margin)
+                start = first + (len(quiet) - kept) * frame_sec
+            else:
+                start = first
+            end = first + (loud[-1] + 1) * frame_sec
+        start, end = max(start, first), min(end, last)
+        found.append({
+            "edge": edge, "start_sec": start, "end_sec": end,
+            "dub_start_sec": files.to_file_dub(start - delay_ms / 1000),
+            "dub_end_sec": files.to_file_dub(end - delay_ms / 1000),
         })
     return found
 
