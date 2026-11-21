@@ -4,7 +4,7 @@ import soundfile as sf
 
 from delay_check.localization import (
     _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
-    leftover_sound, locate_steps, switch_scores, switch_span, uncovered_sound,
+    leftover_sound, locate_steps, split_step, switch_scores, switch_span, uncovered_sound,
     uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
@@ -431,3 +431,62 @@ class TestLeftoverSound:
         files = self._files(tmp_path, self._silence(10.0), _programme(10.0))
 
         assert leftover_sound(files, 0.0, 0.0) == []
+
+
+class TestSplitStep:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @staticmethod
+    def _with_pauses(programme, at_sec):
+        """programme with 2 s of silence inserted at each of at_sec."""
+        parts, cursor = [], 0
+        for at in at_sec:
+            parts += [programme[cursor:int(at * SR)], np.zeros(2 * SR, dtype=np.float32)]
+            cursor = int(at * SR)
+        return np.concatenate(parts + [programme[cursor:]])
+
+    @staticmethod
+    def _step(before, after, delay_a, delay_b):
+        return {
+            "before_time_sec": before, "after_time_sec": after,
+            "before_delay_ms": delay_a, "after_delay_ms": delay_b,
+            "jump_ms": delay_b - delay_a,
+        }
+
+    @pytest.mark.asyncio
+    async def test_two_jumps_seen_as_one_are_split(self, tmp_path):
+        # Pauses only the reference has at 80 s and 160 s: the delay goes
+        # 0 -> 2000 -> 4000, but the windows (at 40 s and 200 s) see one
+        # jump of 4000.
+        programme = _programme(240.0)
+        files = self._files(tmp_path, self._with_pauses(programme, (80, 160)), programme)
+
+        parts = await split_step(files, self._step(40.0, 200.0, 0.0, 4000.0))
+
+        assert [round(p["jump_ms"], -1) for p in parts] == [2000, 2000]
+        assert parts[0]["after_delay_ms"] == parts[1]["before_delay_ms"]
+        assert parts[0]["after_time_sec"] > 80 and parts[1]["before_time_sec"] < 162
+
+    @pytest.mark.asyncio
+    async def test_a_single_jump_is_left_alone(self, tmp_path):
+        programme = _programme(240.0)
+        files = self._files(tmp_path, self._with_pauses(programme, (120,)), programme)
+        step = self._step(40.0, 200.0, 0.0, 2000.0)
+
+        assert await split_step(files, step) == [step]
+
+    @pytest.mark.asyncio
+    async def test_a_split_jump_is_located_twice(self, tmp_path):
+        programme = _programme(240.0)
+        files = self._files(tmp_path, self._with_pauses(programme, (80, 160)), programme)
+        progressive = {"steps": [self._step(40.0, 200.0, 0.0, 4000.0)]}
+
+        located = await locate_steps(files.ref, files.dub, progressive)
+
+        assert len(located) == 2
+        assert located[0]["span_ref_sec"][0] - 0.1 <= 80 <= located[0]["span_ref_sec"][1] + 0.1
+        assert located[1]["span_ref_sec"][0] - 0.1 <= 162 <= located[1]["span_ref_sec"][1] + 0.1

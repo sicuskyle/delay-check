@@ -79,6 +79,14 @@ SILENCE_CONTRAST_DB = 15.0
 # outside the span found by alignment.
 SPAN_MARGIN_SEC = 0.05
 
+# A jump is split in two (see split_step) when at least SPLIT_MIN_PROBES
+# probes measure the same delay between its two, within SPLIT_AGREE_MS of
+# each other. On a real episode, the stretch between two such jumps
+# measured within 5 ms everywhere it had shared sound, while dialogue
+# alone spread probes by hundreds of ms.
+SPLIT_MIN_PROBES = 2
+SPLIT_AGREE_MS = 25
+
 # Sweep for content that differs (see differing_stretches): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
 # its peak has to land to count as other content, and how many such probes
@@ -618,18 +626,77 @@ async def locate_step(
     }
 
 
+def _measure(files: _Files, center: float, low_ms: float, high_ms: float) -> tuple[float, float]:
+    """(delay_ms, score) of PROBE_SEC of the reference around center,
+    searching every delay from low_ms to high_ms and a second beyond."""
+    ref_start = center - PROBE_SEC / 2
+    margin = 1.0
+    dub_start = ref_start - high_ms / 1000 - margin
+    dub_len = PROBE_SEC + (high_ms - low_ms) / 1000 + 2 * margin
+    lag_ms, score = offset_fgp(
+        files.ref_audio(ref_start, PROBE_SEC), files.dub_audio(dub_start, dub_len),
+        verbose=False, min_overlap_fraction=0.9, dub_stretch=files.ratio,
+    )
+    return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0), score
+
+
+async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
+    """The jump as one or more. Two jumps can fall between the same two
+    windows, or around a window that measured nothing reliable (dialogue
+    only); the windows then see one jump the size of both, and locating it
+    finds neither. So the whole bracket is probed, back to back: when at
+    least SPLIT_MIN_PROBES probes above the confidence threshold measure the
+    same delay (within SPLIT_AGREE_MS) between the two, further than
+    PROBE_TOLERANCE_MS from both, it is two jumps, and each is split again.
+
+    Only an intermediate delay between the two is looked for: a stretch
+    that went beyond them would have shown in the windows as two jumps.
+    """
+    delay_a, delay_b = step["before_delay_ms"], step["after_delay_ms"]
+    low, high = step["before_time_sec"], step["after_time_sec"]
+    small, large = sorted((delay_a, delay_b))
+    count = int((high - low) // PROBE_SEC)
+    if large - small <= 2 * PROBE_TOLERANCE_MS or count < SPLIT_MIN_PROBES:
+        return [step]
+    centers = [low + (i + 0.5) * PROBE_SEC for i in range(count)]
+    measured = await run_in_threads(
+        lambda center: _measure(files, center, small, large), centers, should_stop
+    )
+    threshold = get_config().confidence_threshold
+    between = [
+        (center, delay) for center, (delay, score) in zip(centers, measured)
+        if score >= threshold
+        and small + PROBE_TOLERANCE_MS < delay < large - PROBE_TOLERANCE_MS
+    ]
+    group = max(
+        ([(c, d) for c, d in between if abs(d - delay) <= SPLIT_AGREE_MS] for _, delay in between),
+        key=len, default=[],
+    )
+    if len(group) < SPLIT_MIN_PROBES:
+        return [step]
+    middle = float(np.median([delay for _, delay in group]))
+    first, last = group[0][0], group[-1][0]
+    before = {**step, "after_time_sec": first, "after_delay_ms": middle, "jump_ms": middle - delay_a}
+    after = {**step, "before_time_sec": last, "before_delay_ms": middle, "jump_ms": delay_b - middle}
+    return [
+        *await split_step(files, before, should_stop),
+        *await split_step(files, after, should_stop),
+    ]
+
+
 async def locate_steps(
     ref_sample, dub_sample, progressive: dict, should_stop=None, ratio: float = 1.0,
 ) -> list[dict]:
-    """locate_step for every jump of a progressive delay. ratio is how much
-    faster the dub plays: a frame-rate conversion the jumps are on top of.
-    should_stop is polled before each one; returning True ends with
-    AnalysisCancelled.
+    """locate_step for every jump of a progressive delay, each first split
+    in case it is several (see split_step). ratio is how much faster the dub
+    plays: a frame-rate conversion the jumps are on top of. should_stop is
+    polled before each one; returning True ends with AnalysisCancelled.
     """
     files = _Files(ref_sample, dub_sample, ratio)
     located = []
     for step in progressive["steps"]:
-        if should_stop is not None and should_stop():
-            raise AnalysisCancelled("Analysis cancelled")
-        located.append(await locate_step(ref_sample, dub_sample, step, files))
+        for part in await split_step(files, step, should_stop):
+            if should_stop is not None and should_stop():
+                raise AnalysisCancelled("Analysis cancelled")
+            located.append(await locate_step(ref_sample, dub_sample, part, files))
     return located
