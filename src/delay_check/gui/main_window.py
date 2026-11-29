@@ -12,6 +12,7 @@ from delay_check.config import get_config, ConfigError
 from delay_check.fileinfo import FileInfo
 from delay_check.gui.summary import describe, DETECTED, NOT_CONSTANT
 from delay_check.gui.worker import AnalysisWorker
+from delay_check.plan import PlanError, build_plan, default_plan_path, why_no_plan, write_plan
 from delay_check.utils import (
     AudioProcessingError, clear_cache, discard_samples, format_audio_track,
     format_size, list_audio_tracks,
@@ -172,6 +173,13 @@ class FilePanel(QWidget):
             self._track_info.setText(self._descriptions[index])
 
 
+def _analyzed_file(path: Path, filetype: str, track_number: int) -> FileInfo:
+    """The name and track a plan records for a file (see plan.build_plan)."""
+    info = FileInfo(path, filetype, path.parent)
+    info.track_index = track_number
+    return info
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -180,6 +188,9 @@ class MainWindow(QMainWindow):
         self._worker: AnalysisWorker | None = None
         self._result = None
         self._details_dialog = None
+        # The files and tracks the current result comes from: the panels
+        # may change after the analysis, the plan must not.
+        self._analyzed: tuple[FileInfo, FileInfo] | None = None
 
         self._ref = FilePanel("Reference", "reference")
         self._dub = FilePanel("Dubbed", "dubbed")
@@ -225,6 +236,11 @@ class MainWindow(QMainWindow):
         self._show_details.setEnabled(False)
         self._show_details.clicked.connect(self._open_details)
         run.addWidget(self._show_details)
+        self._export_plan = QPushButton("Export plan...")
+        self._export_plan.setToolTip("What delay-sync has to do to the dub, as a file it applies")
+        self._export_plan.setEnabled(False)
+        self._export_plan.clicked.connect(self._on_export_plan)
+        run.addWidget(self._export_plan)
 
         self._headline = QLabel()
         font = self._headline.font()
@@ -327,7 +343,9 @@ class MainWindow(QMainWindow):
         if self._result is not None and not get_config().keep_cache:
             discard_samples(self._result.ref_sample, self._result.dub_sample)
         self._result = None
+        self._analyzed = None
         self._show_details.setEnabled(False)
+        self._export_plan.setEnabled(False)
 
     def _open_details(self):
         # Imported on first use: pyqtgraph is only needed for this window.
@@ -338,6 +356,25 @@ class MainWindow(QMainWindow):
         self._details_dialog.show()
         self._details_dialog.raise_()
         self._details_dialog.activateWindow()
+
+    def _on_export_plan(self):
+        ref, dub = self._analyzed
+        try:
+            plan = build_plan(self._result, ref, dub)
+        except PlanError as e:
+            QMessageBox.information(self, "No plan", str(e))
+            return
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export plan for delay-sync", str(default_plan_path(dub)), "Plan (*.json)",
+        )
+        if not chosen:
+            return
+        try:
+            path = write_plan(plan, Path(chosen))
+        except OSError as e:
+            QMessageBox.warning(self, "Could not write the plan", str(e))
+            return
+        self._status.setText(f"Plan written: {path.name}")
 
     def _start(self):
         self._release_result()
@@ -353,6 +390,10 @@ class MainWindow(QMainWindow):
         self._worker = AnalysisWorker(
             self._ref.path, self._ref.track_number,
             self._dub.path, self._dub.track_number, self,
+        )
+        self._analyzed = (
+            _analyzed_file(self._ref.path, "reference", self._ref.track_number),
+            _analyzed_file(self._dub.path, "dubbed", self._dub.track_number),
         )
         self._worker.window_done.connect(self._on_window)
         self._worker.stage.connect(self._on_stage)
@@ -376,6 +417,12 @@ class MainWindow(QMainWindow):
     def _on_result(self, result):
         self._result = result
         self._show_details.setEnabled(True)
+        no_plan = why_no_plan(result)
+        self._export_plan.setEnabled(no_plan is None)
+        self._export_plan.setToolTip(
+            "What delay-sync has to do to the dub, as a file it applies"
+            if no_plan is None else f"No plan: {no_plan}."
+        )
         summary = describe(result)
         self._headline.setText(summary.headline)
         for (tag, value), check in zip(self._check_rows, summary.checks):

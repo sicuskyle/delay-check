@@ -103,6 +103,17 @@ def get_duration(sample_wav: Path) -> int:
         raise AudioProcessingError(f"Failed to get duration: {e}")
 
 
+def sample_length_sec(sample_wav: Path) -> float:
+    """Exact length of an extracted sample, from its frame count. The
+    sample is the whole track decoded, so this is how long the track lasts,
+    whatever its format says in its header."""
+    try:
+        info = sf.info(str(sample_wav))
+    except Exception as e:
+        raise AudioProcessingError(f"Failed to read the length of {sample_wav}: {e}")
+    return info.frames / info.samplerate
+
+
 def safe_get(track, data: str, default="", index=0):
     try:
         value = track.get(data, default)

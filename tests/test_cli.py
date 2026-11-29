@@ -1,8 +1,11 @@
+import json
+
 import pytest
 
 from delay_check import cli
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.cli import initargs
+from delay_check.fileinfo import FileInfo
 
 
 class _FakeFileInfo:
@@ -33,12 +36,12 @@ _PROGRESSIVE = {
 _SEGMENTS = [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
 
 
-def _patch_pipeline(monkeypatch, verdict=Verdict.CONSTANT, **fields):
+def _patch_pipeline(monkeypatch, verdict=Verdict.CONSTANT, plan=None, **fields):
     """Patches every delay_check() collaborator except the printing under
     test: the analysis "finds" an AnalysisResult with the given verdict, so
     each outcome can be exercised without real files, ffmpeg or correlation.
     """
-    monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv"))
+    monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv", plan))
     monkeypatch.setattr(
         cli, "get_file_data",
         lambda ref, dub: (_FakeFileInfo("ref.mkv"), _FakeFileInfo("dub.mkv")),
@@ -160,6 +163,33 @@ class TestDelayCheckOutcomes:
         assert "(00:00:00.000 - 00:00:01.000 once corrected)" in out
 
     @pytest.mark.asyncio
+    async def test_plan_is_written_next_to_the_dub(self, monkeypatch, capsys, tmp_path):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, plan="", median_delay_ms=-5000,
+            correlated_delays=[-5000] * 7, confidence_percent=100.0, ref_length_sec=60.0,
+        )
+        monkeypatch.setattr(
+            cli, "get_file_data",
+            lambda ref, dub: (FileInfo(tmp_path / "ref.dts", "reference", tmp_path),
+                              FileInfo(tmp_path / "dub.eac3", "dubbed", tmp_path)),
+        )
+
+        await cli.delay_check()
+
+        plan = json.loads((tmp_path / "dub.json").read_text(encoding="utf-8"))
+        assert plan["delay_ms"] == -5000 and plan["reference"]["length_sec"] == 60.0
+        assert "Plan written" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    async def test_no_plan_for_a_drift(self, monkeypatch, capsys, tmp_path):
+        _patch_pipeline(monkeypatch, Verdict.DRIFT, plan=str(tmp_path / "p.json"), drift=_DRIFT)
+
+        await cli.delay_check()
+
+        assert "No plan: the dub plays at another speed" in capsys.readouterr().out
+        assert not (tmp_path / "p.json").exists()
+
+    @pytest.mark.asyncio
     async def test_constant_with_a_window_slightly_off_points_it_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=11,
@@ -269,7 +299,18 @@ class TestInitargs:
         ref.touch()
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub)])
-        assert initargs() == (str(ref), str(dub))
+        assert initargs() == (str(ref), str(dub), None)
+
+    @pytest.mark.parametrize("extra, plan", [
+        (["--plan"], ""), (["--plan", "out.json"], "out.json"), (["--plan=out.json"], "out.json"),
+    ])
+    def test_plan_alone_or_with_a_file(self, monkeypatch, tmp_path, extra, plan):
+        ref = tmp_path / "ref.wav"
+        dub = tmp_path / "dub.wav"
+        ref.touch()
+        dub.touch()
+        monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub), *extra])
+        assert initargs() == (str(ref), str(dub), plan)
 
 
 class TestClearCacheFlag:

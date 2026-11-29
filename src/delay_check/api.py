@@ -19,7 +19,9 @@ from delay_check.localization import (
     _Files, differing_stretches, edge_matches, leftover_sound, locate_steps, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
-from delay_check.utils import AudioProcessingError, discard_samples, get_sample_pair
+from delay_check.utils import (
+    AudioProcessingError, discard_samples, get_sample_pair, sample_length_sec,
+)
 from delay_check.windowing import segment_delays
 
 
@@ -85,6 +87,12 @@ class AnalysisResult:
     # Also has "dub_start_sec"/"dub_end_sec" in the dub file as it is; see
     # localization.leftover_sound.
     leftover: list[dict] = field(default_factory=list)
+    # How long the reference's audio track lasts, in seconds: the length of
+    # its extracted sample, which is the whole track decoded. Headers cannot
+    # give it for every format (raw AAC only estimates it from the bitrate,
+    # raw DTS and FLAC have none). Set by run(); the plan ends the dub there
+    # (see plan.py).
+    ref_length_sec: float | None = None
     # The extracted audio the windows were read from; set by analyze().
     ref_sample: Path | None = None
     dub_sample: Path | None = None
@@ -439,6 +447,10 @@ async def run(
         _check_uncovered(ref_sample, dub_sample, result)
     except AudioProcessingError as e:
         logging.error(f"Could not check the intro, the ending or the content: {e}")
+    try:
+        result.ref_length_sec = sample_length_sec(ref_sample)
+    except AudioProcessingError as e:
+        logging.error(f"Could not measure the reference: {e}")
     return result
 
 

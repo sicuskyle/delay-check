@@ -74,7 +74,13 @@ delay-check original.wav dubbed.wav
 
 # Compare two videos (you are asked to pick the audio track if there are several)
 delay-check original.mkv dubbed.mkv
+
+# Also write a plan for delay-sync: dubbed.json, next to the dub
+delay-check original.dts dubbed.eac3 --plan
+delay-check original.dts dubbed.eac3 --plan plans/episode.json
 ```
+
+See [Plan for delay-sync](#plan-for-delay-sync) for what the plan holds.
 
 ### Graphical interface
 
@@ -91,6 +97,8 @@ python -m delay_check.gui
 Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the bar follows the windows, and the status line names each step that has no windows (the frame-rate check before them; locating the jumps and checking the content after them). The same button cancels it; closing the window cancels it too.
 
 The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
+
+After a constant or progressive delay, **Export plan...** writes the [plan for delay-sync](#plan-for-delay-sync), next to the dub with its name unless you pick another place. For any other verdict it stays disabled, and its tooltip says why.
 
 After an analysis, **Details...** opens a separate window. At the top, the **Whole audio** section has its own one-row list (span, constant delay, confidence and correlated windows) and compares the two complete files; below it is the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried), and selecting one compares just that window. Either way the waveforms appear at the bottom, reference above dubbed. **Compare as is** shows them as they are in the files and **Compare with measured delay** shifts the dubbed audio by the delay: the window's own for a window, the constant delay for the whole audio (not offered when no constant delay was found). Scroll to zoom and drag to move; both waveforms move together.
 
@@ -228,6 +236,18 @@ With a constant delay, a window that measured up to 250 ms off while the windows
  Usually a stretch with little shared sound (dialogue only, silence);
  check that part by hand.
 ```
+
+### Plan for delay-sync
+
+delay-sync, a separate tool, applies what this tool finds without re-encoding the dub. With `--plan` (or **Export plan...** in the GUI) the result is also written as a plan it applies in one go, `delay-sync dubbed.eac3 --plan dubbed.json`:
+
+- the **delay** to apply first;
+- each **jump**, in order: insert or cut, how much, the best point and the **span** it can be anywhere in, for delay-sync to find the quietest place inside it;
+- what to **mute**: the sound the dub has left over where the reference is still silent (see above);
+- how long the **reference's audio track** lasts, so the dub ends there once everything else is done. It is the length of the extracted sample, which is the whole track decoded: the header of a raw AAC stream only estimates it from the bitrate, and raw DTS and FLAC streams have none;
+- **notes**: what the analysis pointed out that the plan does not fix (content that differs, sound only the reference has, a window slightly off), to check by hand.
+
+Every time in it is in the dub as it is, before any edit. Only a constant or progressive delay makes a plan: a timebase drift needs a tempo change, which delay-sync does not do, and a delay that is not constant or audio that is not related has nothing to apply.
 
 ### Swapping reference and dubbed
 

@@ -16,6 +16,7 @@ from delay_check.api import run, Verdict
 from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import describe_step, print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
+from delay_check.plan import PlanError, build_plan, default_plan_path, write_plan
 
 
 try:
@@ -222,9 +223,23 @@ def _report_leftover(result) -> None:
         )
 
 
+def _export_plan(result, ref_file_info: FileInfo, dub_file_info: FileInfo, plan_path: str) -> None:
+    """Writes the plan for delay-sync (see plan.py), to plan_path or, when
+    it is empty, next to the dub with its name."""
+    print_subt("### Plan for delay-sync ###", 55, center=True)
+    try:
+        plan = build_plan(result, ref_file_info, dub_file_info)
+    except PlanError as e:
+        print(f" {e}")
+        return
+    path = write_plan(plan, Path(plan_path) if plan_path else default_plan_path(dub_file_info))
+    print(f" Plan written: {path}")
+    print(f' Apply it with: delay-sync DUB --plan "{path}"')
+
+
 async def delay_check():
     try:
-        ref_file, dub_file = initargs()
+        ref_file, dub_file, plan_path = initargs()
     except (FileValidationError, AudioProcessingError) as e:
         print(f"\n[ERROR] {e}")
         return None
@@ -250,6 +265,8 @@ async def delay_check():
         _report_differing(result)
         _report_uncovered(result)
         _report_leftover(result)
+        if plan_path is not None:
+            _export_plan(result, ref_file_info, dub_file_info, plan_path)
         return delay
 
     except (FileValidationError, AudioProcessingError) as e:
@@ -281,11 +298,14 @@ def main():
         sys.exit(1)
 
 
-def initargs() -> tuple[Path, Path]:
+def initargs() -> tuple[str, str, str | None]:
+    """(reference, dubbed, plan): plan is None without --plan, "" for
+    --plan alone (next to the dub) and the path given otherwise."""
     parser = argparse.ArgumentParser(
         prog="delay-check",
         usage=(
             "delay-check [reference] [dubbed]\n"
+            "       delay-check [reference] [dubbed] --plan [FILE]\n"
             "       delay-check --clear-cache   delete cached audio samples\n"
             "       delay-check -h              show full help"
         ),
@@ -305,6 +325,8 @@ def initargs() -> tuple[Path, Path]:
             "Examples:\n"
             "  delay-check reference_audio.wav dubbed_audio.wav\n\n"
             "  delay-check reference_video.mkv dubbed_video.mkv\n\n"
+            "  delay-check ref.dts dub.eac3 --plan\n"
+            "    also writes dub.json, for: delay-sync dub.eac3 --plan dub.json\n\n"
             f"Supported formats: {', '.join(config.supported_extensions)}"
         )
     )
@@ -325,6 +347,16 @@ def initargs() -> tuple[Path, Path]:
         "--clear-cache",
         action="store_true",
         help="delete the cached audio samples and exit"
+    )
+
+    parser.add_argument(
+        "--plan", nargs="?", const="", metavar="FILE",
+        help=(
+            "after the files: also write a plan for delay-sync (the delay, each\n"
+            "jump, what to mute and the reference's length) to FILE, or next to\n"
+            "the dub with its name (dub.eac3 -> dub.json). Only for a constant\n"
+            "or progressive delay"
+        )
     )
 
     parser.add_argument(
@@ -368,7 +400,7 @@ def initargs() -> tuple[Path, Path]:
         if not org_path.is_file():
             parser.error(f'"{org_path}" is not a valid file')
 
-    return REFERENCE, DUBBED
+    return REFERENCE, DUBBED, args.plan
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ delay-check/
 │       ├── speed.py         # Frame-rate conversion check (Phase 0)
 │       ├── utils.py         # Audio-specific utilities
 │       ├── localization.py  # Locating jumps, edge probes, content sweep
+│       ├── plan.py          # The plan file delay-sync applies
 │       ├── windowing.py     # Window analysis, tracking and wide search
 │       ├── gui/             # Optional PySide6 interface
 │       └── config.json      # Default configuration
