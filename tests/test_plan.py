@@ -10,7 +10,10 @@ from delay_check.plan import (
 
 
 def _files(tmp_path, ref="ref.dts", dub="dub.eac3"):
-    return FileInfo(tmp_path / ref, "reference", tmp_path), FileInfo(tmp_path / dub, "dubbed", tmp_path)
+    return (
+        FileInfo(tmp_path / ref, "reference", tmp_path),
+        FileInfo(tmp_path / dub, "dubbed", tmp_path),
+    )
 
 
 def _constant(**fields):
@@ -49,7 +52,8 @@ class TestBuild:
         plan = build_plan(_progressive(_LOCATED, cut), *_files(tmp_path))
         assert plan["delay_ms"] == 1685
         assert plan["jumps"] == [
-            {"action": "insert", "at_sec": 513.889, "amount_ms": 2005, "span_sec": [512.115, 515.315]},
+            {"action": "insert", "at_sec": 513.889, "amount_ms": 2005,
+             "span_sec": [512.115, 515.315]},
             {"action": "cut", "at_sec": 1870.5, "amount_ms": 480, "span_sec": [1869.9, 1871.2]},
         ]
 
@@ -64,7 +68,9 @@ class TestBuild:
             differing=[{"start_sec": 600.0, "end_sec": 660.0}],
             uncovered=[{"edge": "start", "start_sec": 0.0, "end_sec": 4.0}],
             unmatched_edges=[{"edge": "end", "start_sec": 2650.0, "end_sec": 2710.0}],
-            isolated_windows=[{"start_sec": 300.0, "end_sec": 360.0, "delay_ms": -5200, "off_by_ms": -171}],
+            isolated_windows=[
+                {"start_sec": 300.0, "end_sec": 360.0, "delay_ms": -5200, "off_by_ms": -171},
+            ],
         )
         notes = build_plan(result, *_files(tmp_path))["notes"]
         assert len(notes) == 4
@@ -91,7 +97,8 @@ class TestNoPlan:
 
     def test_a_jump_that_was_not_located(self, tmp_path):
         bracket = {k: _LOCATED[k] for k in
-                   ("before_time_sec", "after_time_sec", "before_delay_ms", "after_delay_ms", "jump_ms")}
+                   ("before_time_sec", "after_time_sec", "before_delay_ms", "after_delay_ms",
+                    "jump_ms")}
         assert "could not be located" in why_no_plan(_progressive(_LOCATED, bracket))
 
     def test_without_the_reference_length(self):

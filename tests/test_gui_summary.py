@@ -118,7 +118,8 @@ class TestDescribe:
         text = _text(summary)
         assert "Start: apply a delay of 1685 ms to the whole dub first." in text
         assert ("Jump 1: insert 2000 ms of silence at 00:01:30.500, anywhere from 00:01:30.450 "
-                "to 00:01:30.600 (original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600).") in text
+                "to 00:01:30.600 (original dub: 00:01:29.500, from 00:01:29.450 "
+                "to 00:01:29.600).") in text
         assert text.index("Start:") < text.index("Jump 1:")
 
     def test_window_slightly_off_is_pointed_out(self):

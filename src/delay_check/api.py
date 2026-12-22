@@ -121,7 +121,10 @@ def _unmatched_edges(segment_results: list[dict]) -> list[dict]:
         return []
     ordered = sorted(segment_results, key=lambda s: s["StartSec"])
     edges = []
-    for name, edge, neighbour in (("start", ordered[0], ordered[1]), ("end", ordered[-1], ordered[-2])):
+    for name, edge, neighbour in (
+        ("start", ordered[0], ordered[1]),
+        ("end", ordered[-1], ordered[-2]),
+    ):
         if not edge["Reliable"] and neighbour["Reliable"]:
             edges.append({"edge": name, "start_sec": edge["StartSec"], "end_sec": edge["EndSec"]})
     return edges

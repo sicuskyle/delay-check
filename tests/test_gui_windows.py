@@ -43,7 +43,8 @@ class TestWindowRows:
     def test_correlated_follows_the_reliable_flag_when_evaluated(self):
         threshold = get_config().confidence_threshold
         result = AnalysisResult(segments=[
-            _segment(score=threshold - 5, Reliable=True), _segment(score=threshold + 5, Reliable=False),
+            _segment(score=threshold - 5, Reliable=True),
+            _segment(score=threshold + 5, Reliable=False),
         ])
 
         assert [row[5] for row in window_rows(result)] == ["Yes", "No"]

@@ -269,7 +269,8 @@ class TestPrintProgressiveDelay:
         out = capsys.readouterr().out
         # Reference time first: where it lands once the fixes before it are
         # applied; then where it is in the untouched dub.
-        assert "#1: insert 2000 ms of silence at 00:01:30.500, anywhere from 00:01:30.450 to " in out
+        assert ("#1: insert 2000 ms of silence at 00:01:30.500, "
+                "anywhere from 00:01:30.450 to ") in out
         assert "(original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600)" in out
 
     def test_located_negative_jump_says_where_to_cut(self, capsys):

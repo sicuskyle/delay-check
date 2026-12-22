@@ -66,7 +66,8 @@ def _span(stretch: dict) -> str:
 def why_no_plan(result: AnalysisResult) -> str | None:
     """Why this analysis makes no plan, or None when it does."""
     if result.verdict is Verdict.DRIFT:
-        return "the dub plays at another speed: it needs a tempo change, which delay-sync does not do"
+        return ("the dub plays at another speed: it needs a tempo change, "
+                "which delay-sync does not do")
     if result.verdict is Verdict.NOT_CONSTANT:
         return "the delay is not constant: part of the file has to be checked by hand"
     if result.verdict is Verdict.UNRELATED:
@@ -85,7 +86,8 @@ def _notes(result: AnalysisResult) -> list[str]:
     notes = []
     for edge in result.unmatched_edges:
         part = "intro" if edge["edge"] == "start" else "ending"
-        notes.append(f"The {part} ({_span(edge)} in the reference) does not match: check it by hand.")
+        notes.append(f"The {part} ({_span(edge)} in the reference) does not match: "
+                     "check it by hand.")
     for stretch in result.differing:
         notes.append(f"{_span(stretch)} in the reference does not match at this delay: "
                      "the content likely differs there.")

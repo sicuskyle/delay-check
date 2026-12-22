@@ -676,8 +676,12 @@ async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
         return [step]
     middle = float(np.median([delay for _, delay in group]))
     first, last = group[0][0], group[-1][0]
-    before = {**step, "after_time_sec": first, "after_delay_ms": middle, "jump_ms": middle - delay_a}
-    after = {**step, "before_time_sec": last, "before_delay_ms": middle, "jump_ms": delay_b - middle}
+    before = {
+        **step, "after_time_sec": first, "after_delay_ms": middle, "jump_ms": middle - delay_a,
+    }
+    after = {
+        **step, "before_time_sec": last, "before_delay_ms": middle, "jump_ms": delay_b - middle,
+    }
     return [
         *await split_step(files, before, should_stop),
         *await split_step(files, after, should_stop),
