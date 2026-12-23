@@ -453,6 +453,15 @@ class TestLeftoverSound:
 
         assert leftover_sound(files, 0.0, 0.0) == []
 
+    def test_a_louder_dub_in_a_fade_both_share_is_not_reported(self, tmp_path):
+        # The same slow fade in and out, the dub 8 dB louder: it is over the
+        # floor for longer than the reference, with nothing of its own.
+        gain_db = np.interp(np.arange(60 * SR) / SR, [0, 10, 50, 60], [-90, 0, 0, -90])
+        programme = _programme(60.0) * (10 ** (gain_db / 20)).astype(np.float32)
+        files = self._files(tmp_path, programme * 0.4, programme)
+
+        assert leftover_sound(files, 0.0, 0.0) == []
+
     def test_an_ending_is_muted_to_the_end_of_the_file(self, tmp_path):
         # Sound of its own after the pause, whose faint remainder (under
         # LEFTOVER_DBFS) must not play on after the mute.

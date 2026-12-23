@@ -293,7 +293,10 @@ def leftover_sound(
     Returns [{"edge", "start_sec", "end_sec", "dub_start_sec",
     "dub_end_sec"}]: the stretch in the reference (where it plays once
     corrected) and in the dub file as it is, for each edge where the dub
-    has at least LEFTOVER_MIN_SOUND_SEC of sound (see LEFTOVER_DBFS). It
+    has at least LEFTOVER_MIN_SOUND_SEC of sound (see LEFTOVER_DBFS) that is
+    SILENCE_CONTRAST_DB louder than the reference there. Without that, a dub
+    mixed a few dB louder crossed the floor earlier in a fade both share,
+    and muting it left a hole in the fade. The stretch
     runs from the dub's first sound to the reference's first sound (at the
     end, from the reference's last sound on), so muting it
     clears everything before the content both share, faint tail included;
@@ -324,8 +327,11 @@ def leftover_sound(
         if last - first < LEFTOVER_MIN_SOUND_SEC:
             continue
         levels = _levels(files.dub_audio(first - delay_ms / 1000, last - first), files.hop)
+        ref_levels = _levels(files.ref_audio(first, last - first), files.hop)
+        count = min(len(levels), len(ref_levels))
+        levels, ref_levels = levels[:count], ref_levels[:count]
         quiet = levels < LEFTOVER_DBFS
-        loud = np.flatnonzero(~quiet)
+        loud = np.flatnonzero(~quiet & (levels - ref_levels >= SILENCE_CONTRAST_DB))
         if edge == "end":
             # Reversed, the last run is the first pause after the content.
             fade = _last_run(quiet[::-1], 0, len(quiet))
