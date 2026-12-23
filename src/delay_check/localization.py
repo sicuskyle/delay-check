@@ -481,19 +481,24 @@ def _smooth(values: np.ndarray, frames: int) -> np.ndarray:
 
 def switch_scores(sim_a: np.ndarray, sim_b: np.ndarray, gap_frames: int) -> np.ndarray:
     """For each frame t, how well "A before t, B from t + gap_frames on"
-    explains the two similarity curves: sum(sim_a - sim_b) before t plus
-    sum(sim_b - sim_a) from t + gap_frames on. The gap frames (a stretch only
-    the reference has) count for neither.
+    explains the two similarity curves: twice sum(sim_a) before t plus
+    sum(sim_b) from t + gap_frames on. The gap frames (a stretch only the
+    reference has) count for neither.
+
+    Each side only counts for the delay it is meant to match. Counting also
+    against the other delay (sum(sim_a - sim_b)) is the same without a gap,
+    up to a constant, hence the factor of two. With one it is not: during a
+    pause only the reference has, neither delay matches, and B failing there
+    counted as if A matched. On a real episode that put a jump a second
+    late, inside the next scene's ambience, with the pause out of its span.
     """
-    diff = sim_a - sim_b
-    n = len(diff)
-    before = np.concatenate(([0.0], np.cumsum(diff)))      # sum of diff[:t]
-    after = before[-1] - before                            # sum of diff[t:]
-    last = n - gap_frames
+    before = np.concatenate(([0.0], np.cumsum(sim_a)))     # sum of sim_a[:t]
+    b_until = np.concatenate(([0.0], np.cumsum(sim_b)))    # sum of sim_b[:t]
+    last = len(sim_a) - gap_frames
     if last < 0:
         return np.zeros(1)
     t = np.arange(last + 1)
-    return before[t] - after[t + gap_frames]
+    return 2 * (before[t] + b_until[-1] - b_until[t + gap_frames])
 
 
 def switch_span(scores: np.ndarray, noise: float) -> tuple[int, int, int]:

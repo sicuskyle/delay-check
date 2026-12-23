@@ -27,6 +27,19 @@ class TestSwitchScores:
 
         assert int(np.argmax(switch_scores(sim_a, sim_b, 50))) == 100
 
+    def test_a_pause_where_neither_matches_does_not_move_the_switch(self):
+        # A until 100, then a pause of 50 frames only the reference has: the
+        # dub at A is still faint for 20 frames (nothing to tell) before its
+        # next scene is a mismatch, and at B it still plays the first scene,
+        # a mismatch all along. B failing is no evidence for A.
+        sim_a = np.r_[np.ones(100), np.zeros(20), -np.ones(30), np.zeros(100)]
+        sim_b = np.r_[np.zeros(100), -np.ones(50), np.zeros(20), np.ones(80)]
+
+        scores = switch_scores(sim_a, sim_b, 50)
+
+        assert int(np.argmax(scores)) == 100
+        assert scores[150] < scores[100]
+
     def test_one_score_per_possible_switch(self):
         assert len(switch_scores(np.zeros(200), np.zeros(200), 30)) == 171
 
