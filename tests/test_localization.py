@@ -440,6 +440,35 @@ class TestLeftoverSound:
         assert stretch["edge"] == "end"
         assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx((60.0, 62.0), abs=0.05)
 
+    def test_an_ending_that_fades_out_a_little_later_is_left_alone(self, tmp_path):
+        # Both end on the same sound; the dub's fade lasts 0.5 s longer, with
+        # a click's worth of sound after it. Muting would cut the fade.
+        programme = _programme(60.0)
+        fade = _programme(0.5, seed=5) * np.logspace(0, -4, int(0.5 * SR), dtype=np.float32)
+        ref = np.r_[programme, self._silence(2.0)]
+        dub = np.r_[
+            programme, fade, self._silence(0.4), _programme(0.1, seed=6), self._silence(1.0),
+        ]
+        files = self._files(tmp_path, ref, dub)
+
+        assert leftover_sound(files, 0.0, 0.0) == []
+
+    def test_an_ending_is_muted_to_the_end_of_the_file(self, tmp_path):
+        # Sound of its own after the pause, whose faint remainder (under
+        # LEFTOVER_DBFS) must not play on after the mute.
+        programme = _programme(60.0)
+        ref = np.r_[programme, self._silence(3.0)]
+        dub = np.r_[
+            programme, self._silence(0.5), _programme(1.0, seed=5),
+            _programme(1.5, seed=6) * 0.0005,
+        ]
+        files = self._files(tmp_path, ref, dub)
+
+        [stretch] = leftover_sound(files, 0.0, 0.0)
+
+        assert 60.0 < stretch["dub_start_sec"] < 60.5
+        assert stretch["dub_end_sec"] == pytest.approx(63.0, abs=0.05)
+
     def test_a_silent_reference_has_nothing_to_compare(self, tmp_path):
         files = self._files(tmp_path, self._silence(10.0), _programme(10.0))
 

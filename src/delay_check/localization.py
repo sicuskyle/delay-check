@@ -116,6 +116,11 @@ LEFTOVER_PAUSE_FRAMES = 3
 # real episode the edge landed 18 ms into the dub's content, and the mute
 # is then rounded to whole frames (up to 16 ms in AC3).
 LEFTOVER_PAUSE_MARGIN_SEC = 0.04
+# At the end, dub sound that dies out within this long (s) of the
+# reference's last sound is the tail of the ending both share, fading a
+# little later, and is left alone. On two real episodes it took up to 0.3 s,
+# and muting from the reference's last sound cut the fade at -48 dBFS.
+LEFTOVER_FADE_SEC = 1.0
 
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
@@ -290,10 +295,14 @@ def leftover_sound(
     corrected) and in the dub file as it is, for each edge where the dub
     has at least LEFTOVER_MIN_SOUND_SEC of sound (see LEFTOVER_DBFS). It
     runs from the dub's first sound to the reference's first sound (at the
-    end, from the reference's last sound to the dub's last), so muting it
+    end, from the reference's last sound on), so muting it
     clears everything before the content both share, faint tail included;
     but when the dub falls quiet before that, it stops in the middle of
     that pause.
+    At the end, a dub that just fades out a little later than the reference
+    (see LEFTOVER_FADE_SEC) has nothing left over: only sound after that
+    fade counts. The stretch then runs to the end of what is kept of the
+    dub, so that no faint remainder plays after it.
     Only LEFTOVER_SEARCH_SEC from each end of the reference are searched
     for its first and last sound.
     """
@@ -315,7 +324,13 @@ def leftover_sound(
         if last - first < LEFTOVER_MIN_SOUND_SEC:
             continue
         levels = _levels(files.dub_audio(first - delay_ms / 1000, last - first), files.hop)
-        loud = np.flatnonzero(levels >= LEFTOVER_DBFS)
+        quiet = levels < LEFTOVER_DBFS
+        loud = np.flatnonzero(~quiet)
+        if edge == "end":
+            # Reversed, the last run is the first pause after the content.
+            fade = _last_run(quiet[::-1], 0, len(quiet))
+            if fade and (len(quiet) - fade[1]) * frame_sec <= LEFTOVER_FADE_SEC:
+                loud = loud[loud >= len(quiet) - fade[0]]
         if len(loud) * frame_sec < LEFTOVER_MIN_SOUND_SEC:
             continue
         # Where the dub falls quiet between its own sound and the content
@@ -323,7 +338,6 @@ def leftover_sound(
         # the dub's content when it starts a little before the reference's:
         # LEFTOVER_PAUSE_MARGIN_SEC short of its far edge, or in its middle
         # when it is shorter than that.
-        quiet = levels < LEFTOVER_DBFS
         margin = LEFTOVER_PAUSE_MARGIN_SEC / frame_sec
         if edge == "start":
             pause = _last_run(quiet, loud[0] + 1, len(quiet))
@@ -340,7 +354,7 @@ def leftover_sound(
                 start = first + (len(quiet) - kept) * frame_sec
             else:
                 start = first
-            end = first + (loud[-1] + 1) * frame_sec
+            end = last
         start, end = max(start, first), min(end, last)
         found.append({
             "edge": edge, "start_sec": start, "end_sec": end,
