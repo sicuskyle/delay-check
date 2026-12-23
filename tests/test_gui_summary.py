@@ -164,6 +164,16 @@ class TestDescribe:
         assert summary.ok
         assert "sound at 00:50:00.000 - 00:51:00.000, after the dub ends" in _text(summary)
 
+    def test_sound_the_dub_is_silent_under_is_for_information(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=0,
+            correlated_delays=[0], confidence_percent=100.0,
+            silent_dub=[{"edge": "end", "start_sec": 3000.0, "end_sec": 3005.0}],
+        ))
+
+        assert summary.ok
+        assert "sound at 00:50:00.000 - 00:50:05.000 while the dub is silent" in _text(summary)
+
     def test_sound_left_over_in_the_dub_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=-5000,

@@ -223,6 +223,18 @@ def _report_leftover(result) -> None:
         )
 
 
+def _report_silent_dub(result) -> None:
+    for stretch in result.silent_dub:
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+        )
+        print(
+            f"\n Info: the reference has sound at {span} while the dub is\n"
+            " silent. It does not affect the result; listen to that part if it matters."
+        )
+
+
 def _export_plan(result, ref_file_info: FileInfo, dub_file_info: FileInfo, plan_path: str) -> None:
     """Writes the plan for delay-sync (see plan.py), to plan_path or, when
     it is empty, next to the dub with its name."""
@@ -265,6 +277,7 @@ async def delay_check():
         _report_differing(result)
         _report_uncovered(result)
         _report_leftover(result)
+        _report_silent_dub(result)
         if plan_path is not None:
             _export_plan(result, ref_file_info, dub_file_info, plan_path)
         return delay

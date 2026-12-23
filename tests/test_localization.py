@@ -4,8 +4,8 @@ import soundfile as sf
 
 from delay_check.localization import (
     _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
-    leftover_sound, locate_steps, split_step, switch_scores, switch_span, uncovered_sound,
-    uninformative_span,
+    leftover_sound, locate_steps, silent_dub_sound, split_step, switch_scores, switch_span,
+    uncovered_sound, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -482,6 +482,51 @@ class TestLeftoverSound:
         files = self._files(tmp_path, self._silence(10.0), _programme(10.0))
 
         assert leftover_sound(files, 0.0, 0.0) == []
+
+
+class TestSilentDubSound:
+    def _files(self, tmp_path, ref, dub):
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, ref, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @staticmethod
+    def _muted(audio, *spans):
+        audio = audio.copy()
+        for start, end in spans:
+            audio[int(start * SR):int(end * SR)] = 0.0
+        return audio
+
+    def test_sound_near_the_end_the_dub_is_silent_under(self, tmp_path):
+        ref = _programme(200.0)
+        files = self._files(tmp_path, ref, self._muted(ref, (190.0, 195.0)))
+
+        [stretch] = silent_dub_sound(files, 0.0, 0.0)
+
+        assert stretch["edge"] == "end"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx(
+            (190.0, 195.0), abs=0.1
+        )
+
+    def test_the_middle_and_short_gaps_are_not_reported(self, tmp_path):
+        ref = _programme(200.0)
+        files = self._files(tmp_path, ref, self._muted(ref, (90.0, 100.0), (190.0, 190.6)))
+
+        assert silent_dub_sound(files, 0.0, 0.0) == []
+
+    def test_silence_in_both_is_not_reported(self, tmp_path):
+        ref = self._muted(_programme(200.0), (5.0, 10.0), (190.0, 195.0))
+
+        assert silent_dub_sound(self._files(tmp_path, ref, ref), 0.0, 0.0) == []
+
+    def test_nothing_before_the_last_jump_is_reported(self, tmp_path):
+        # The end delay does not hold before the last jump.
+        ref = _programme(200.0)
+        files = self._files(tmp_path, ref, self._muted(ref, (160.0, 165.0)))
+
+        assert silent_dub_sound(files, 0.0, 0.0, 150.0, 170.0) == []
+        assert len(silent_dub_sound(files, 0.0, 0.0, 150.0, 155.0)) == 1
 
 
 class TestSplitStep:

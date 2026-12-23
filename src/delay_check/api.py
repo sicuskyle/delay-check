@@ -16,7 +16,8 @@ from delay_check.drift import (
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
-    _Files, differing_stretches, edge_matches, leftover_sound, locate_steps, uncovered_sound,
+    _Files, differing_stretches, edge_matches, leftover_sound, locate_steps,
+    silent_dub_sound, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -87,6 +88,11 @@ class AnalysisResult:
     # Also has "dub_start_sec"/"dub_end_sec" in the dub file as it is; see
     # localization.leftover_sound.
     leftover: list[dict] = field(default_factory=list)
+    # Sound the reference has near an edge while the dub, which is there, is
+    # silent. For information only: it changes neither the delay nor the
+    # plan. {"edge", "start_sec", "end_sec"} in the reference; see
+    # localization.silent_dub_sound.
+    silent_dub: list[dict] = field(default_factory=list)
     # How long the reference's audio track lasts, in seconds: the length of
     # its extracted sample, which is the whole track decoded. Headers cannot
     # give it for every format (raw AAC only estimates it from the bitrate,
@@ -354,9 +360,22 @@ def _applied_delays(result: AnalysisResult) -> tuple[float, float, float] | None
     return None
 
 
+def _jump_limits(result: AnalysisResult) -> tuple[float | None, float | None]:
+    """Where, in the reference, the first jump can start and the last one
+    can end, the pause it inserts included: (None, None) without jumps. A
+    jump that was not located only has its window bracket."""
+    if result.verdict not in (Verdict.PROGRESSIVE, Verdict.DRIFT) or result.progressive is None:
+        return None, None
+    steps = result.progressive["steps"]
+    first, last = steps[0], steps[-1]
+    start = first["span_ref_sec"][0] if "span_ref_sec" in first else first["before_time_sec"]
+    end = last["span_ref_sec"][1] if "span_ref_sec" in last else last["after_time_sec"]
+    return start, end + max(last["jump_ms"], 0) / 1000
+
+
 def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
-    """Fills result.uncovered and result.leftover (see
-    localization.uncovered_sound and leftover_sound)."""
+    """Fills result.uncovered, result.leftover and result.silent_dub (see
+    localization.uncovered_sound, leftover_sound and silent_dub_sound)."""
     delays = _applied_delays(result)
     if delays is None:
         return
@@ -364,6 +383,8 @@ def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
     files = _Files(ref_sample, dub_sample, ratio)
     result.uncovered = uncovered_sound(files, start_delay, end_delay)
     result.leftover = leftover_sound(files, start_delay, end_delay)
+    first_jump, last_jump = _jump_limits(result)
+    result.silent_dub = silent_dub_sound(files, start_delay, end_delay, first_jump, last_jump)
 
 
 # Messages for each stage after the windows (see on_stage in analyze()).

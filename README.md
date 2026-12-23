@@ -215,6 +215,13 @@ What only the dub has is cut by the correction. But when the reference opens wit
 
 `delay-sync --mute` does that without moving anything. The same goes for the ending.
 
+Near the start or the end, the dub may be silent while the reference has sound. The rest is still in sync, so this is only for information and is not part of the plan:
+
+```
+ Info: the reference has sound at 00:45:03.200 - 00:45:07.800 while the dub is
+ silent. It does not affect the result; listen to that part if it matters.
+```
+
 ### Content that differs in the middle
 
 With a constant delay, a stretch whose content differs (a replaced scene, other credits followed by content both files share) is pointed out too:

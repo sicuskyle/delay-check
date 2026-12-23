@@ -358,6 +358,11 @@ class TestRun:
 
         monkeypatch.setattr(api, "uncovered_sound", record_uncovered)
         monkeypatch.setattr(api, "leftover_sound", lambda files, start, end: [])
+        self.silent_dub_calls = []
+        monkeypatch.setattr(
+            api, "silent_dub_sound",
+            lambda files, *args: self.silent_dub_calls.append(args) or [],
+        )
 
     @pytest.mark.asyncio
     async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(
@@ -424,6 +429,18 @@ class TestRun:
         await api.run("ref.wav", "dub.wav")
 
         assert self.uncovered_calls == [(1.0, 0, 2000)]
+
+    @pytest.mark.asyncio
+    async def test_silent_dub_is_looked_for_outside_the_jumps(self, monkeypatch):
+        async def fake_locate(ref, dub, progressive, should_stop=None, ratio=1.0):
+            return [dict(s, span_ref_sec=(3000.0, 3001.0)) for s in progressive["steps"]]
+
+        self._patch(monkeypatch, self._STEPPED, fake_locate)
+
+        await api.run("ref.wav", "dub.wav")
+
+        # The pause the jump inserts (2 s) is left out too.
+        assert self.silent_dub_calls == [(0, 2000, 3000.0, 3003.0)]
 
     @pytest.mark.asyncio
     async def test_sound_the_dub_lacks_is_not_checked_without_a_correction(self, monkeypatch):

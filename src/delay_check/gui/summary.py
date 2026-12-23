@@ -144,11 +144,21 @@ def _leftover_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _silent_dub_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"For information: the reference has sound at "
+        f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} while the dub is silent. "
+        "It does not affect the result; listen to that part if it matters."
+        for stretch in result.silent_dub
+    ]
+
+
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
         _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
-        + _uncovered_lines(result) + _leftover_lines(result)
+        + _uncovered_lines(result) + _leftover_lines(result) + _silent_dub_lines(result)
     )
     return summary
 

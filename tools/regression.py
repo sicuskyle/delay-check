@@ -137,6 +137,16 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_leftover is not None and leftover != expected_leftover:
         return "FAIL", f"expected leftover edges {expected_leftover}, got {found}"
 
+    # And for sound near an edge the dub is silent under.
+    silent_dub = [stretch["edge"] for stretch in result.silent_dub]
+    if silent_dub:
+        found += ", silent dub " + ", ".join(
+            f"{s['edge']} {s['start_sec']:.1f}-{s['end_sec']:.1f}s" for s in result.silent_dub
+        )
+    expected_silent_dub = case.get("silent_dub")
+    if expected_silent_dub is not None and silent_dub != expected_silent_dub:
+        return "FAIL", f"expected silent dub edges {expected_silent_dub}, got {found}"
+
     return "PASS", found
 
 
@@ -159,7 +169,7 @@ def swapped(case: dict) -> dict:
       (times the ratio, with a conversion) plus the delay before it (the
       start delay and the jumps before);
     - the drift percent is left out (measured against the other file, its
-      value changes slightly), and so are the unmatched and uncovered
+      value changes slightly), and so are the notes on the
       edges: content on only one side (a recap) is an intro that does not
       match, or sound the dub lacks, one way and plain extra content the
       other.
@@ -190,7 +200,9 @@ def swapped(case: dict) -> dict:
         mirror["start_delay_ms"] = round(-case["start_delay_ms"] / ratio)
     else:
         mirror.pop("step_positions_dub_sec", None)
-    for key in ("drift_percent", "unmatched_edges", "uncovered", "leftover", "both_ways"):
+    for key in (
+        "drift_percent", "unmatched_edges", "uncovered", "leftover", "silent_dub", "both_ways",
+    ):
         mirror.pop(key, None)
     return mirror
 

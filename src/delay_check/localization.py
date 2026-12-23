@@ -122,6 +122,14 @@ LEFTOVER_PAUSE_MARGIN_SEC = 0.04
 # and muting from the reference's last sound cut the fade at -48 dBFS.
 LEFTOVER_FADE_SEC = 1.0
 
+# Sound the reference has while the dub plays silence (see
+# silent_dub_sound): only this close (s) to each end, where a dub can lack
+# sound that is not part of the programme; from this much of it (s); and
+# with shorter gaps (s) than this in it counted as part of the same stretch.
+SILENT_DUB_EDGE_SEC = 60.0
+SILENT_DUB_MIN_SOUND_SEC = 1.0
+SILENT_DUB_GAP_SEC = 0.5
+
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
     """duration_sec of audio from start_sec, padded with silence where it
@@ -367,6 +375,60 @@ def leftover_sound(
             "dub_start_sec": files.to_file_dub(start - delay_ms / 1000),
             "dub_end_sec": files.to_file_dub(end - delay_ms / 1000),
         })
+    return found
+
+
+def silent_dub_sound(
+    files: _Files, start_delay_ms: float, end_delay_ms: float,
+    first_jump_sec: float | None = None, last_jump_sec: float | None = None,
+) -> list[dict]:
+    """Where the reference has sound and the dub, once corrected, is there
+    but silent, within SILENT_DUB_EDGE_SEC of either end. The rest still
+    lines up, so it changes neither the delay nor what to fix: it is only
+    pointed out. On two real episodes it was 5 s of the closing logos.
+    uncovered_sound is for where the dub has not started or is over.
+
+    With jumps, first_jump_sec and last_jump_sec (in the reference) are
+    where the first can start and the last can end: past them the start and
+    end delays do not hold, and a pause to insert is not a silent dub.
+
+    Returns [{"edge": "start"|"end", "start_sec", "end_sec"}] in the
+    reference, for each stretch with at least SILENT_DUB_MIN_SOUND_SEC of
+    sound over SILENT_DBFS where the dub is under LEFTOVER_DBFS.
+    """
+    frame_sec = files.hop / files.sr
+    begin, _ = _common_span(files, start_delay_ms)
+    _, finish = _common_span(files, end_delay_ms)
+    head_end = min(begin + SILENT_DUB_EDGE_SEC, finish)
+    if first_jump_sec is not None:
+        head_end = min(head_end, first_jump_sec)
+    tail_start = max(finish - SILENT_DUB_EDGE_SEC, head_end)
+    if last_jump_sec is not None:
+        tail_start = max(tail_start, last_jump_sec)
+    found = []
+    for edge, delay_ms, first, last in (
+        ("start", start_delay_ms, begin, head_end), ("end", end_delay_ms, tail_start, finish),
+    ):
+        if last - first < SILENT_DUB_MIN_SOUND_SEC:
+            continue
+        ref_db = _levels(files.ref_audio(first, last - first), files.hop)
+        dub_db = _levels(
+            files.dub_audio(first - delay_ms / 1000, last - first), files.hop, files.ratio
+        )
+        count = min(len(ref_db), len(dub_db))
+        alone = np.flatnonzero(
+            (ref_db[:count] >= SILENT_DBFS) & (dub_db[:count] < LEFTOVER_DBFS)
+        )
+        if len(alone) == 0:
+            continue
+        breaks = np.flatnonzero(np.diff(alone) * frame_sec > SILENT_DUB_GAP_SEC) + 1
+        for run in np.split(alone, breaks):
+            if len(run) * frame_sec >= SILENT_DUB_MIN_SOUND_SEC:
+                found.append({
+                    "edge": edge,
+                    "start_sec": first + run[0] * frame_sec,
+                    "end_sec": min(first + (run[-1] + 1) * frame_sec, last),
+                })
     return found
 
 

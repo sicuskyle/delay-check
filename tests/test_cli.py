@@ -146,6 +146,20 @@ class TestDelayCheckOutcomes:
         assert "sound at 00:00:02.000 - 00:00:05.000, before the dub starts" in out
 
     @pytest.mark.asyncio
+    async def test_sound_the_dub_is_silent_under_is_for_information(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=0,
+            correlated_delays=[0] * 7, confidence_percent=100.0,
+            silent_dub=[{"edge": "end", "start_sec": 3000.0, "end_sec": 3005.0}],
+        )
+
+        await cli.delay_check()
+
+        out = capsys.readouterr().out
+        assert "Info: the reference has sound at 00:50:00.000 - 00:50:05.000" in out
+        assert "does not affect the result" in out
+
+    @pytest.mark.asyncio
     async def test_sound_left_over_in_the_dub_is_pointed_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=-5000,
