@@ -61,6 +61,8 @@ def run_case(case: dict) -> tuple[str, str]:
 
     expected_steps = case.get("steps_ms")
     if expected_steps is not None:
+        if result.progressive is None:
+            return "FAIL", f"expected steps {expected_steps}, got none, {found}"
         found_steps = [round(s["jump_ms"]) for s in result.progressive["steps"]]
         found += f", steps {found_steps}"
         tolerance = case.get("step_tolerance_ms", DEFAULT_STEP_TOLERANCE_MS)

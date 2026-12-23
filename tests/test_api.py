@@ -2,6 +2,7 @@ import pytest
 
 from delay_check import api
 from delay_check.api import AnalysisResult, Verdict, evaluate
+from delay_check.drift import KNOWN_CONVERSIONS
 from delay_check.utils import AudioProcessingError
 
 
@@ -224,6 +225,46 @@ class TestEvaluateWithSpeed:
         # Sized for the dub once slowed back: 1000 ms becomes 1043 ms.
         [step] = result.progressive["steps"]
         assert step["jump_ms"] == pytest.approx(-1000 * self._PAL, abs=1)
+
+    @staticmethod
+    def _at_speed(rest, ratio):
+        """Windows every 290 s with these delays plus what the speed adds."""
+        return [
+            {"StartSec": i * 290.0, "EndSec": i * 290.0 + 60, "Score": 40.0,
+             "Delay": round(delay + (i * 290.0 + 30) * (1 - 1 / ratio) * 1000)}
+            for i, delay in enumerate(rest)
+        ]
+
+    # A real episode's delays: 5 jumps of about 2 s in 9 intervals.
+    _FIVE_JUMPS = [1693, 1691, 3696, 3692, 5699, 5696, 7697, 7699, 9705, 11703]
+
+    @pytest.mark.parametrize("label", list(KNOWN_CONVERSIONS))
+    def test_jumps_in_most_intervals_do_not_change_the_conversion(self, label):
+        # The median change is then a jump, at any speed. The probes only
+        # tell the conversions 4% apart, and find none for the 0.1% ones.
+        ratio = KNOWN_CONVERSIONS[label]
+        speed = {"ratio": ratio, "label": label} if abs(ratio - 1) > 0.01 else None
+
+        result = evaluate(self._at_speed(self._FIVE_JUMPS, ratio), speed)
+
+        assert result.verdict is Verdict.DRIFT
+        assert result.drift["conversion"] == label
+        jumps = [step["jump_ms"] for step in result.progressive["steps"]]
+        assert jumps == pytest.approx([2005 * ratio] * 5, abs=15)
+
+    def test_jumps_alone_are_not_taken_for_a_small_conversion(self):
+        result = evaluate(self._at_speed(self._FIVE_JUMPS, 1.0))
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert len(result.progressive["steps"]) == 5
+
+    def test_a_few_intervals_that_hold_are_not_enough_for_a_small_conversion(self):
+        ratio = KNOWN_CONVERSIONS["23.976 -> 24 fps"]
+        rest = [0, 0, 3000, 7000, 7000, -2000, 4000, 9000]
+
+        result = evaluate(self._at_speed(rest, ratio))
+
+        assert result.verdict is Verdict.NOT_CONSTANT
 
     def test_no_conversion_found_classifies_as_usual(self):
         speed = {"ratio": 1.0, "label": None, "scores": {}}

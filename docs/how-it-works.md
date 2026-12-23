@@ -39,12 +39,13 @@ Each window gets a score from 0 to 100. Real dubbed content (different dialogue,
 ## Phase 2: Verdict
 
 1. **Reliable windows**: a window counts when its score clears `confidence_threshold`, or when another window landed on the same delay (within 25 ms). Unrelated audio puts each window's peak somewhere random, so windows that are neither are left out of everything below.
-2. **Drift** if a frame-rate conversion was found in Phase 0. The conversion is taken out of every window (between 25/23.976 and 25/24, only 0.1% apart, the one that leaves the flattest rest). If the rest is flat, the delays are fitted to a line for the exact speed, `atempo` and the delay left after it. If it still jumps, the dub was also edited: the jumps are reported on top of the conversion, sized for the dub once its tempo is corrected.
+2. **Drift** if a frame-rate conversion was found in Phase 0. The conversion is taken out of every window (between 25/23.976 and 25/24, only 0.1% apart, the one whose rest holds best between jumps: each jump weighs the same at any speed, so the stretches in between decide). If the rest is flat, the delays are fitted to a line for the exact speed, `atempo` and the delay left after it. If it still jumps, the dub was also edited: the jumps are reported on top of the conversion, sized for the dub once its tempo is corrected.
 3. **Unrelated** if fewer than 3 windows are reliable.
 4. **Constant** if all reliable windows are within 100 ms of their median, they are at least half of the windows, and the confidence score reaches `constant_confidence_percent`. A single window up to 250 ms off, with the windows on both sides agreeing, does not prevent it; it is reported for review instead.
 5. **Drift** (small, no conversion) if the reliable windows lie on a line, each one within 100 ms of it, the line moves by more than 100 ms across the file, and every interval moves by what the slope predicts.
-6. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
-7. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
+6. **Drift with jumps** (0.1%, 24 <-> 23.976) if, once that speed is taken out, at least 3 intervals between windows hold their delay within 25 ms, and more than do as measured. The conversion is too small for Phase 0 to see, and the jumps keep the windows off a line. The jumps are reported on top, as in 2.
+7. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
+8. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
 
 Thresholds are in milliseconds, not milliseconds per second, so the verdict does not depend on how long the file is or how far apart the windows are.
 

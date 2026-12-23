@@ -50,6 +50,15 @@ MIN_CONSTANT_COVERAGE = 0.5
 # really differs moves the delay by seconds and still makes it not constant.
 ISOLATED_MAX_MS = 250
 
+# The conversions too small for the speed probes, and how many intervals
+# between windows have to hold their delay without one of them to call it
+# (see _small_speed_with_jumps). On a real episode slowed down 0.1%, with 5
+# jumps and two windows that measured nothing, 3 did.
+SMALL_CONVERSIONS = (
+    KNOWN_CONVERSIONS["23.976 -> 24 fps"], KNOWN_CONVERSIONS["24 -> 23.976 fps"],
+)
+MIN_HELD_INTERVALS = 3
+
 
 @dataclass
 class AnalysisResult:
@@ -146,40 +155,36 @@ def _without_speed(reliable: list[dict], ratio: float) -> list[dict]:
     ]
 
 
-def _flatness(segments: list[dict]) -> float:
-    """Median change between neighbouring windows: near zero when what is
-    left is flat apart from a few jumps, large when the speed is wrong."""
+def _changes(segments: list[dict]) -> list[float]:
+    """How much the delay moves between each two neighbouring windows."""
     ordered = sorted(segments, key=lambda s: s["StartSec"])
-    changes = [abs(b["Delay"] - a["Delay"]) for a, b in zip(ordered, ordered[1:])]
-    return statistics.median(changes) if changes else 0.0
+    return [abs(b["Delay"] - a["Delay"]) for a, b in zip(ordered, ordered[1:])]
 
 
-def _conversion_drift(reliable: list[dict], ratio: float, tolerance_ms: float):
-    """(drift, progressive) for a dub with a frame-rate conversion.
-
-    The conversions closest to the one the probes picked (25/23.976 and
-    25/24 are only 0.1% apart and probe almost alike) are each taken out of
-    the windows; the one that leaves the flattest rest is the right one.
-    When that rest still jumps, the dub was also edited: the line is the
-    conversion's own, and the jumps are reported on top of it, sized for
-    after the tempo correction (an edit of N ms in the sped-up dub is
-    N * ratio once slowed back).
+def _unevenness(segments: list[dict], tolerance_ms: float) -> tuple[float, float]:
+    """How far the windows are from holding a delay between jumps; the
+    smallest is the right speed. A jump counts as tolerance_ms whatever its
+    size, so it weighs the same at any speed and the stretches in between
+    decide: they only hold at the right one. The median change alone, which
+    only breaks ties here, picked a wrong speed on an episode with jumps in
+    more than half of the intervals, as it was then the size of a jump.
     """
-    if len(reliable) < 2:
-        # Too few windows: describe the conversion; what is left after it
-        # is unknown.
-        drift = drift_from_fit(1000.0 * (1 - 1 / ratio), 0.0, 0.0)
-        del drift["delay_after_tempo_ms"]
-        return drift, None
+    changes = _changes(segments)
+    if not changes:
+        return 0.0, 0.0
+    return sum(min(change, tolerance_ms) for change in changes), statistics.median(changes)
 
-    nearby = [r for r in KNOWN_CONVERSIONS.values() if abs(r / ratio - 1) < 0.005]
-    ratio = min(nearby or [ratio], key=lambda r: _flatness(_without_speed(reliable, r)))
-    rest = _without_speed(reliable, ratio)
 
-    steps = detect_progressive_delay(rest, tolerance_ms)
+def _jumps_on_speed(reliable: list[dict], ratio: float, tolerance_ms: float):
+    """(drift, progressive) for a dub that plays `ratio` times faster and
+    was also edited: the line is the speed's own, and the jumps are on top
+    of it, sized for after the tempo correction (an edit of N ms in the
+    sped-up dub is N * ratio once slowed back). None when what is left
+    without the speed does not jump.
+    """
+    steps = detect_progressive_delay(_without_speed(reliable, ratio), tolerance_ms)
     if steps is None:
-        return analyze_timebase_drift(reliable, force=True), None
-
+        return None
     drift = drift_from_fit(1000.0 * (1 - 1 / ratio), steps["start_delay_ms"], 1.0)
     scaled = [
         dict(
@@ -190,13 +195,56 @@ def _conversion_drift(reliable: list[dict], ratio: float, tolerance_ms: float):
         )
         for step in steps["steps"]
     ]
-    progressive = dict(
+    return drift, dict(
         steps,
         steps=scaled,
         start_delay_ms=drift["delay_after_tempo_ms"],
         total_jump_ms=sum(step["jump_ms"] for step in scaled),
     )
-    return drift, progressive
+
+
+def _small_speed_with_jumps(reliable: list[dict], hold_ms: float, tolerance_ms: float):
+    """(drift, progressive) for a 0.1% conversion (24 <-> 23.976) with jumps
+    on top, or None. It is too small for the speed probes to tell, and with
+    jumps its windows are on no line. But without it they hold between the
+    jumps, which they do not as measured: at least MIN_HELD_INTERVALS have
+    to hold within hold_ms, and more than do without removing anything.
+    """
+    def held(segments):
+        return sum(change <= hold_ms for change in _changes(segments))
+
+    best = max(SMALL_CONVERSIONS, key=lambda r: held(_without_speed(reliable, r)))
+    count = held(_without_speed(reliable, best))
+    if count < MIN_HELD_INTERVALS or count <= held(reliable):
+        return None
+    return _jumps_on_speed(reliable, best, tolerance_ms)
+
+
+def _conversion_drift(reliable: list[dict], ratio: float, tolerance_ms: float):
+    """(drift, progressive) for a dub with a frame-rate conversion.
+
+    The conversions closest to the one the probes picked (25/23.976 and
+    25/24 are only 0.1% apart and probe almost alike) are each taken out of
+    the windows; the right one leaves a rest that holds (see _unevenness).
+    When that rest still jumps, the dub was also edited (see
+    _jumps_on_speed).
+    """
+    if len(reliable) < 2:
+        # Too few windows: describe the conversion; what is left after it
+        # is unknown.
+        drift = drift_from_fit(1000.0 * (1 - 1 / ratio), 0.0, 0.0)
+        del drift["delay_after_tempo_ms"]
+        return drift, None
+
+    nearby = [r for r in KNOWN_CONVERSIONS.values() if abs(r / ratio - 1) < 0.005]
+    ratio = min(
+        nearby or [ratio],
+        key=lambda r: _unevenness(_without_speed(reliable, r), tolerance_ms),
+    )
+    edited = _jumps_on_speed(reliable, ratio, tolerance_ms)
+    if edited is None:
+        return analyze_timebase_drift(reliable, force=True), None
+    return edited
 
 
 def _small_isolated(reliable: list[dict], tolerance_ms: float) -> list[dict]:
@@ -243,7 +291,8 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     render it. Marks each window's "Reliable" flag as a side effect.
 
     Order: a frame-rate conversion found up front is the answer; then too
-    little evidence means unrelated; then constant, steady drift, jumps, and
+    little evidence means unrelated; then constant, steady drift, a 0.1%
+    speed difference with jumps on top, jumps alone, and
     whatever is left is not constant.
     """
     config = get_config()
@@ -296,6 +345,12 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     result.drift = analyze_timebase_drift(reliable, tolerance["poor"])
     if result.drift is not None:
         result.verdict = Verdict.DRIFT
+        return result
+
+    edited = _small_speed_with_jumps(reliable, tolerance["excellent"], tolerance["poor"])
+    if edited is not None:
+        result.verdict = Verdict.DRIFT
+        result.drift, result.progressive = edited
         return result
 
     result.progressive = detect_progressive_delay(reliable, tolerance["poor"])
