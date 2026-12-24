@@ -388,9 +388,9 @@ class TestRun:
         monkeypatch.setattr(api, "edge_matches", edges_match)
 
         async def nothing_differs(files, delay_ms, should_stop=None):
-            return []
+            return [], []
 
-        monkeypatch.setattr(api, "differing_stretches", nothing_differs)
+        monkeypatch.setattr(api, "sweep_content", nothing_differs)
         self.uncovered_calls = []
 
         def record_uncovered(files, start_delay_ms, end_delay_ms):
@@ -416,14 +416,18 @@ class TestRun:
             return edge == "start", (7130.0, 7150.0)
 
         async def two_stretches(files, delay_ms, should_stop=None):
-            return [(3000.0, 3060.0), (7100.0, 7150.0)]
+            return (
+                [(3000.0, 3060.0), (7100.0, 7150.0)],
+                [(4000.0, 4060.0, -297.4), (7100.0, 7150.0, 120.0)],
+            )
 
         monkeypatch.setattr(api, "edge_matches", ending_differs)
-        monkeypatch.setattr(api, "differing_stretches", two_stretches)
+        monkeypatch.setattr(api, "sweep_content", two_stretches)
 
         result = await api.run("ref.wav", "dub.wav")
 
         assert result.differing == [{"start_sec": 3000.0, "end_sec": 3060.0}]
+        assert result.shifted == [{"start_sec": 4000.0, "end_sec": 4060.0, "off_ms": -297}]
 
     @pytest.mark.asyncio
     async def test_sound_the_dub_lacks_is_checked_at_the_constant_delay(self, monkeypatch):
@@ -536,7 +540,7 @@ class TestRun:
             raise AssertionError("should not be called")
 
         self._patch(monkeypatch, self._STEPPED, fake_locate)
-        monkeypatch.setattr(api, "differing_stretches", unexpected)
+        monkeypatch.setattr(api, "sweep_content", unexpected)
 
         result = await api.run("ref.wav", "dub.wav")
 

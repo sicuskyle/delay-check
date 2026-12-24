@@ -16,8 +16,8 @@ from delay_check.drift import (
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
-    _Files, differing_stretches, edge_matches, leftover_sound, locate_steps,
-    silent_dub_sound, uncovered_sound,
+    _Files, edge_matches, leftover_sound, locate_steps, silent_dub_sound,
+    sweep_content, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -84,8 +84,12 @@ class AnalysisResult:
     isolated_windows: list[dict] = field(default_factory=list)
     # With a constant verdict, stretches whose content the dub does not have
     # at that delay (a replaced scene, other credits), as {"start_sec",
-    # "end_sec"} in the reference; see localization.differing_stretches.
+    # "end_sec"} in the reference; see localization.sweep_content.
     differing: list[dict] = field(default_factory=list)
+    # With a constant verdict, stretches the dub does have but shifted by
+    # "off_ms" from that delay, coming back to it afterwards; same shape
+    # plus "off_ms" (positive: the dub plays early there).
+    shifted: list[dict] = field(default_factory=list)
     # Sound the reference has before the dub starts or after it ends, once
     # the delay is applied: the dub is silent there (a logo, an intro only
     # the reference has). {"edge", "start_sec", "end_sec"} in the
@@ -455,16 +459,25 @@ def _stage(on_stage, text: str) -> None:
 
 
 async def _check_differing(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
-    """Fills result.differing for a constant delay, leaving out what an
-    intro or ending note already covers."""
+    """Fills result.differing and result.shifted for a constant delay,
+    leaving out what an intro or ending note already covers."""
     if result.verdict is not Verdict.CONSTANT:
         return
     files = _Files(ref_sample, dub_sample)
     noted = [(edge["start_sec"], edge["end_sec"]) for edge in result.unmatched_edges]
-    for start, end in await differing_stretches(files, result.median_delay_ms, should_stop):
-        if any(start < noted_end and noted_start < end for noted_start, noted_end in noted):
-            continue
-        result.differing.append({"start_sec": start, "end_sec": end})
+
+    def covered(start, end):
+        return any(start < noted_end and noted_start < end for noted_start, noted_end in noted)
+
+    differing, shifted = await sweep_content(files, result.median_delay_ms, should_stop)
+    result.differing = [
+        {"start_sec": start, "end_sec": end}
+        for start, end in differing if not covered(start, end)
+    ]
+    result.shifted = [
+        {"start_sec": start, "end_sec": end, "off_ms": round(off_ms)}
+        for start, end, off_ms in shifted if not covered(start, end)
+    ]
 
 
 async def measure(

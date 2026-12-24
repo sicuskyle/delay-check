@@ -87,13 +87,36 @@ SPAN_MARGIN_SEC = 0.05
 SPLIT_MIN_PROBES = 2
 SPLIT_AGREE_MS = 25
 
-# Sweep for content that differs (see differing_stretches): how far (s) to
+# Sweep for content that differs (see sweep_content): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
 # its peak has to land to count as other content, and how many such probes
 # in a row make a stretch worth pointing out.
 SWEEP_SEARCH_SEC = 5.0
 SWEEP_OFF_MS = 500
 SWEEP_MIN_PROBES = 2
+
+# A stretch where the dub leaves the delay and comes back between two
+# windows (see _shifted_stretches): how far (ms) from the delay its probes
+# peak at least, and how closely they agree. SHIFT_SURE_PROBES in a row that
+# agree only need the frames to be SHIFT_RUN_MIN_GAIN more alike there than
+# at the delay: 83 simulated shifts on six real pairs gained 0.076 or more,
+# the one run that dialogue put off on a real pair in sync lost 0.01. Up to
+# SHIFT_GAP_PROBES that measured something else do not split a stretch.
+SHIFT_MIN_MS = 50
+SHIFT_AGREE_MS = 25
+SHIFT_SURE_PROBES = 3
+SHIFT_RUN_MIN_GAIN = 0.04
+SHIFT_GAP_PROBES = 2
+
+# Fewer than that need a closer look (see _shift_confirmed): how much more
+# alike the frames are there than at the delay, and how many of the probes
+# moved by SHIFT_NEAR_SEC (s) peak within SHIFT_NEAR_AGREE_MS of it. None of
+# 110 probes that dialogue put off on six real pairs passed both; one alone
+# let through up to two.
+SHIFT_MIN_GAIN = 0.14
+SHIFT_NEAR_SEC = (-10.0, -5.0, 5.0, 10.0)
+SHIFT_NEAR_AGREE_MS = 10
+SHIFT_NEAR_MIN = 3
 
 # Sound only the reference has at an edge (see uncovered_sound) is pointed
 # out from this much of it (s); less is a click or the tail of a fade.
@@ -460,23 +483,147 @@ def _peak_off_ms(files: _Files, ref_start: float, delay_ms: float) -> float:
     return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0) - delay_ms
 
 
-def _probe_differs(files: _Files, ref_start: float, delay_ms: float) -> bool:
-    """Whether the probe from ref_start peaks further than SWEEP_OFF_MS from
-    delay_ms, without being silence on both sides. The silence check only
-    runs for a probe that is off: most are not, and it costs about as much
-    as the correlation.
+def _sweep_probe(files: _Files, ref_start: float, delay_ms: float) -> float | None:
+    """How far (ms) from delay_ms the probe from ref_start peaks, or None
+    when both sides are silent there. The silence check only runs for a
+    probe further than SWEEP_OFF_MS: most are not, and it costs about as
+    much as the correlation.
     """
-    return (
-        abs(_peak_off_ms(files, ref_start, delay_ms)) > SWEEP_OFF_MS
-        and not _both_silent(files, ref_start, delay_ms)
+    off_ms = _peak_off_ms(files, ref_start, delay_ms)
+    if abs(off_ms) > SWEEP_OFF_MS and _both_silent(files, ref_start, delay_ms):
+        return None
+    return off_ms
+
+
+def _similarity_gain(
+    files: _Files, start: float, end: float, delay_ms: float, off_ms: float,
+) -> float:
+    """How much more alike the reference's start-end and the dub are at
+    delay_ms + off_ms than at delay_ms (mean frame similarity)."""
+    ref = _normalized_frames(files.ref_audio(start, end - start), files.sr)
+    means = []
+    for delay in (delay_ms + off_ms, delay_ms):
+        dub = _normalized_frames(files.dub_audio(start - delay / 1000, end - start), files.sr)
+        frames = min(ref.shape[1], dub.shape[1])
+        means.append(float(np.mean(np.sum(ref[:, :frames] * dub[:, :frames], axis=0))))
+    return means[0] - means[1]
+
+
+def _shift_confirmed(files: _Files, start: float, off_ms: float, delay_ms: float) -> bool:
+    """A closer look at one probe from start that peaked off_ms from
+    delay_ms: whether the dub really is shifted there, or it was dialogue.
+    The frames have to be clearly more alike at that delay, and most probes
+    around it have to peak there too. The frames go first: they are the
+    cheap test and discard nearly every probe on dialogue.
+    """
+    gain = _similarity_gain(files, start, start + PROBE_SEC, delay_ms, off_ms)
+    if gain < SHIFT_MIN_GAIN:
+        return False
+    agree = sum(
+        abs(_peak_off_ms(files, start + move, delay_ms) - off_ms) <= SHIFT_NEAR_AGREE_MS
+        for move in SHIFT_NEAR_SEC
     )
+    return agree >= SHIFT_NEAR_MIN
 
 
-async def differing_stretches(
-    files: _Files, delay_ms: float, should_stop=None,
+def _agreeing_runs(probes: list[tuple[float, float | None]]) -> list[list[tuple[float, float]]]:
+    """Runs of SHIFT_SURE_PROBES or more probes that all peak at the same
+    other delay."""
+    runs, run = [], []
+    for start, off_ms in [*probes, (0.0, None)]:
+        off = off_ms is not None and abs(off_ms) > SHIFT_MIN_MS
+        if off and all(abs(off_ms - other) <= SHIFT_AGREE_MS for _, other in run):
+            run.append((start, off_ms))
+            continue
+        if len(run) >= SHIFT_SURE_PROBES:
+            runs.append(run)
+        run = [(start, off_ms)] if off else []
+    return runs
+
+
+def _run_confirmed(files: _Files, run: list[tuple[float, float]], delay_ms: float) -> bool:
+    """Whether the frames of a run of probes that agree are more alike at
+    the delay they peak at: over dialogue they can agree by chance."""
+    off_ms = float(np.median([off for _, off in run]))
+    gain = _similarity_gain(files, run[0][0], run[-1][0] + PROBE_SEC, delay_ms, off_ms)
+    return gain >= SHIFT_RUN_MIN_GAIN
+
+
+def _join_shifts(
+    probes: list[tuple[float, float | None]], shifted: set[float],
+) -> list[tuple[float, float, float]]:
+    """The probes whose start is in shifted, as stretches (start_sec,
+    end_sec, off_ms). Up to SHIFT_GAP_PROBES in between that measured
+    something else do not split a stretch, unless one is back at the delay."""
+    groups, gap = [], []
+    for start, off_ms in probes:
+        if start not in shifted:
+            gap.append(off_ms)
+            continue
+        if (
+            groups and len(gap) <= SHIFT_GAP_PROBES
+            and abs(off_ms - groups[-1][-1][1]) <= SHIFT_AGREE_MS
+            and not any(off is not None and abs(off) <= SHIFT_MIN_MS for off in gap)
+        ):
+            groups[-1].append((start, off_ms))
+        else:
+            groups.append([(start, off_ms)])
+        gap = []
+    return [
+        (group[0][0], group[-1][0] + PROBE_SEC, float(np.median([off for _, off in group])))
+        for group in groups
+    ]
+
+
+async def _shifted_stretches(
+    files: _Files, probes: list[tuple[float, float | None]], delay_ms: float, should_stop=None,
+) -> list[tuple[float, float, float]]:
+    """Stretches where the dub leaves delay_ms and comes back, as
+    (start_sec, end_sec, off_ms)."""
+    runs = _agreeing_runs(probes)
+    confirmed = await run_in_threads(
+        lambda run: _run_confirmed(files, run, delay_ms), runs, should_stop
+    )
+    shifted = {start for run, yes in zip(runs, confirmed) if yes for start, _ in run}
+    doubtful = [
+        (start, off_ms) for start, off_ms in probes
+        if off_ms is not None and abs(off_ms) > SHIFT_MIN_MS and start not in shifted
+    ]
+    confirmed = await run_in_threads(
+        lambda probe: _shift_confirmed(files, *probe, delay_ms), doubtful, should_stop
+    )
+    shifted.update(start for (start, _), yes in zip(doubtful, confirmed) if yes)
+    return _join_shifts(probes, shifted)
+
+
+def _differing_stretches(
+    probes: list[tuple[float, float | None]],
+    shifted: list[tuple[float, float, float]],
 ) -> list[tuple[float, float]]:
-    """Stretches of the reference whose content the dub does not have at
-    delay_ms, as (start_sec, end_sec): a replaced scene, other credits.
+    """Stretches of SWEEP_MIN_PROBES in a row peaking further than
+    SWEEP_OFF_MS away, outside the shifted ones, as (start_sec, end_sec)."""
+    stretches = []
+    run = []
+    for start, off_ms in [*probes, (0.0, None)]:
+        if (
+            off_ms is not None and abs(off_ms) > SWEEP_OFF_MS
+            and not any(first <= start < last for first, last, _ in shifted)
+        ):
+            run.append(start)
+            continue
+        if len(run) >= SWEEP_MIN_PROBES:
+            stretches.append((run[0], run[-1] + PROBE_SEC))
+        run = []
+    return stretches
+
+
+async def sweep_content(
+    files: _Files, delay_ms: float, should_stop=None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float, float]]]:
+    """(differing, shifted): stretches of the reference whose content the
+    dub does not have at delay_ms (a replaced scene, other credits), as
+    (start_sec, end_sec), and stretches it does have but off_ms away from
+    delay_ms, as (start_sec, end_sec, off_ms).
 
     The windows only sample the file, and one still matches when part of it
     differs. This probes all of it, PROBE_SEC at a time. A probe that does
@@ -484,9 +631,9 @@ async def differing_stretches(
     (two languages) does not either. What tells them apart is where its
     correlation peaks: with only dialogue, still near the delay (the music
     and effects underneath are shared; seen within about 300 ms, like the
-    syllable misalignment of an isolated window); with other content,
-    anywhere. SWEEP_MIN_PROBES in a row peaking further than SWEEP_OFF_MS
-    away make a stretch. Silence on both sides breaks a stretch.
+    syllable misalignment of an isolated window) and rarely twice at the
+    same place; in a shifted stretch, always at the same place; with other
+    content, anywhere. Silence on both sides breaks a stretch.
 
     The probes are independent and run in threads (see run_in_threads);
     should_stop is polled before each one.
@@ -498,20 +645,12 @@ async def differing_stretches(
         starts.append(start)
         start += PROBE_SEC
 
-    flags = await run_in_threads(
-        lambda ref_start: _probe_differs(files, ref_start, delay_ms), starts, should_stop
+    offs = await run_in_threads(
+        lambda ref_start: _sweep_probe(files, ref_start, delay_ms), starts, should_stop
     )
-
-    stretches = []
-    run_start = None
-    for start, differs in zip(starts + [start], flags + [False]):
-        if differs and run_start is None:
-            run_start = start
-        elif not differs and run_start is not None:
-            if start - run_start >= SWEEP_MIN_PROBES * PROBE_SEC - 1e-6:
-                stretches.append((run_start, start))
-            run_start = None
-    return stretches
+    probes = list(zip(starts, offs))
+    shifted = await _shifted_stretches(files, probes, delay_ms, should_stop)
+    return _differing_stretches(probes, shifted), shifted
 
 
 def _normalized_frames(audio: np.ndarray, sr: int, stretch: float = 1.0) -> np.ndarray:

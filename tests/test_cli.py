@@ -132,6 +132,18 @@ class TestDelayCheckOutcomes:
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in out
 
     @pytest.mark.asyncio
+    async def test_a_shifted_stretch_is_pointed_out(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=-10,
+            correlated_delays=[-10] * 7, confidence_percent=100.0,
+            shifted=[{"start_sec": 3000.0, "end_sec": 3060.0, "off_ms": -297}],
+        )
+
+        assert await cli.delay_check() == -10
+        out = capsys.readouterr().out
+        assert "around 00:50:00.000 - 00:51:00.000 the dub plays 297 ms late" in out
+
+    @pytest.mark.asyncio
     async def test_sound_only_the_reference_has_is_pointed_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=5000,

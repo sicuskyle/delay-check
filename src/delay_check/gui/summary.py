@@ -119,6 +119,16 @@ def _differing_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _shifted_lines(result: AnalysisResult) -> list[str]:
+    return [
+        f"Around {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} the dub plays "
+        f"{abs(stretch['off_ms'])} ms {'early' if stretch['off_ms'] > 0 else 'late'}, then goes "
+        "back to this delay, which does not fix that part. Check it by hand."
+        for stretch in result.shifted
+    ]
+
+
 def _uncovered_lines(result: AnalysisResult) -> list[str]:
     return [
         f"The reference has sound at {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
@@ -158,7 +168,8 @@ def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
         _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
-        + _uncovered_lines(result) + _leftover_lines(result) + _silent_dub_lines(result)
+        + _shifted_lines(result) + _uncovered_lines(result) + _leftover_lines(result)
+        + _silent_dub_lines(result)
     )
     return summary
 

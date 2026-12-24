@@ -31,6 +31,8 @@ DEFAULT_STEP_TOLERANCE_MS = 40
 DRIFT_PERCENT_REL_TOLERANCE = 0.05
 # How far outside its reported span a located jump may be (s).
 POSITION_TOLERANCE_SEC = 0.1
+# How far (ms) a shifted stretch may measure from the recorded one.
+SHIFT_TOLERANCE_MS = 15
 
 
 def run_case(case: dict) -> tuple[str, str]:
@@ -118,6 +120,20 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_differing is not None and len(result.differing) != expected_differing:
         return "FAIL", f"expected {expected_differing} differing stretch(es), got {found}"
 
+    # Likewise for stretches shifted from the delay (constant verdict only).
+    shifts = [stretch["off_ms"] for stretch in result.shifted]
+    if shifts:
+        found += ", shifted " + ", ".join(
+            f"{s['off_ms']:+d} ms at {s['start_sec']:.0f}-{s['end_sec']:.0f}s"
+            for s in result.shifted
+        )
+    expected_shifts = case.get("shifted_ms")
+    if expected_shifts is not None and (
+        len(shifts) != len(expected_shifts)
+        or any(abs(s - e) > SHIFT_TOLERANCE_MS for s, e in zip(shifts, expected_shifts))
+    ):
+        return "FAIL", f"expected shifts {expected_shifts}, got {found}"
+
     # Likewise for sound only the reference has at an edge.
     uncovered = [stretch["edge"] for stretch in result.uncovered]
     if uncovered:
@@ -183,6 +199,8 @@ def swapped(case: dict) -> dict:
     mirror["dubbed_track"] = case.get("reference_track", 1)
     if "delay_ms" in case:
         mirror["delay_ms"] = -case["delay_ms"]
+    if "shifted_ms" in case:
+        mirror["shifted_ms"] = [-shift for shift in case["shifted_ms"]]
     ratio = KNOWN_CONVERSIONS[case["conversion"]] if "conversion" in case else 1.0
     if "steps_ms" in case:
         mirror["steps_ms"] = [round(-step / ratio) for step in case["steps_ms"]]

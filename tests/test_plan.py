@@ -66,6 +66,7 @@ class TestBuild:
     def test_what_it_does_not_fix_goes_in_the_notes(self, tmp_path):
         result = _constant(
             differing=[{"start_sec": 600.0, "end_sec": 660.0}],
+            shifted=[{"start_sec": 900.0, "end_sec": 960.0, "off_ms": -300}],
             uncovered=[{"edge": "start", "start_sec": 0.0, "end_sec": 4.0}],
             unmatched_edges=[{"edge": "end", "start_sec": 2650.0, "end_sec": 2710.0}],
             isolated_windows=[
@@ -73,7 +74,7 @@ class TestBuild:
             ],
         )
         notes = build_plan(result, *_files(tmp_path))["notes"]
-        assert len(notes) == 4
+        assert len(notes) == 5
         assert any("00:10:00.000 - 00:11:00.000" in note for note in notes)
 
     def test_the_track_of_a_video(self, tmp_path):

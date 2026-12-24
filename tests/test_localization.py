@@ -2,10 +2,11 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from delay_check import localization
 from delay_check.localization import (
-    _Files, _read, _with_silence, differing_stretches, edge_matches, locate_step,
-    leftover_sound, locate_steps, silent_dub_sound, split_step, switch_scores, switch_span,
-    uncovered_sound, uninformative_span,
+    _Files, _read, _with_silence, edge_matches, locate_step,
+    leftover_sound, locate_steps, silent_dub_sound, split_step, sweep_content, switch_scores,
+    switch_span, uncovered_sound, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -264,7 +265,7 @@ class TestEdgeMatches:
         assert matches
 
 
-class TestDifferingStretches:
+class TestSweepContent:
     def _files(self, tmp_path, ref, dub):
         ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
         sf.write(ref_path, ref, SR)
@@ -276,7 +277,7 @@ class TestDifferingStretches:
         programme = _programme(180.0)
         files = self._files(tmp_path, programme, programme)
 
-        assert await differing_stretches(files, 0.0) == []
+        assert await sweep_content(files, 0.0) == ([], [])
 
     @pytest.mark.asyncio
     async def test_replaced_minute_in_the_middle(self, tmp_path):
@@ -286,8 +287,9 @@ class TestDifferingStretches:
         dub = np.r_[programme[: 60 * SR], _programme(60.0, seed=9), programme[120 * SR:]]
         files = self._files(tmp_path, programme, dub)
 
-        stretches = await differing_stretches(files, 0.0)
+        stretches, shifted = await sweep_content(files, 0.0)
 
+        assert shifted == []
         assert len(stretches) == 1
         start, end = stretches[0]
         assert 55.0 <= start <= 65.0 and 115.0 <= end <= 125.0
@@ -298,7 +300,38 @@ class TestDifferingStretches:
         dub = np.r_[programme[: 60 * SR], _programme(20.0, seed=9), programme[80 * SR:]]
         files = self._files(tmp_path, programme, dub)
 
-        assert await differing_stretches(files, 0.0) == []
+        assert await sweep_content(files, 0.0) == ([], [])
+
+    def _shifted(self, tmp_path, start, end, ms):
+        """The dub plays `ms` late (early when negative) from start to end (s)."""
+        programme = _programme(240.0)
+        a, b, n = start * SR, end * SR, abs(ms) * SR // 1000
+        silence = np.zeros(n, dtype=np.float32)
+        parts = (
+            (programme[:a], silence, programme[a:b], programme[b + n:]) if ms > 0
+            else (programme[:a], programme[a + n:b], silence, programme[b:])
+        )
+        return self._files(tmp_path, programme, np.concatenate(parts))
+
+    @pytest.mark.parametrize("ms", [150, -300, 800])
+    @pytest.mark.asyncio
+    async def test_a_minute_shifted_that_comes_back(self, tmp_path, ms):
+        files = self._shifted(tmp_path, 80, 150, ms)
+
+        differing, [(start, end, off_ms)] = await sweep_content(files, 0.0)
+
+        # Further than SWEEP_OFF_MS it is still the same content, not other.
+        assert differing == []
+        assert off_ms == pytest.approx(-ms, abs=5)
+        assert start == pytest.approx(80, abs=20) and end == pytest.approx(150, abs=20)
+
+    @pytest.mark.asyncio
+    async def test_a_short_one_counts_after_a_closer_look(self, tmp_path):
+        files = self._shifted(tmp_path, 80, 112, 300)
+
+        _, [(start, end, off_ms)] = await sweep_content(files, 0.0)
+
+        assert off_ms == pytest.approx(-300, abs=5)
 
     @pytest.mark.asyncio
     async def test_should_stop_cancels(self, tmp_path):
@@ -306,7 +339,72 @@ class TestDifferingStretches:
         files = self._files(tmp_path, programme, programme)
 
         with pytest.raises(AnalysisCancelled):
-            await differing_stretches(files, 0.0, should_stop=lambda: True)
+            await sweep_content(files, 0.0, should_stop=lambda: True)
+
+
+class TestShiftedStretches:
+    async def _find(self, monkeypatch, offs, confirmed=False, run_gain=0.076):
+        """offs: where each probe peaks; confirmed: what the closer look says
+        (a list: the starts it confirms); run_gain: how much more alike the
+        frames of a run are there."""
+        monkeypatch.setattr(
+            localization, "_shift_confirmed",
+            lambda files, start, *args: start in confirmed if isinstance(confirmed, list)
+            else confirmed,
+        )
+        monkeypatch.setattr(localization, "_similarity_gain", lambda *args: run_gain)
+        probes = [(20.0 * i, off) for i, off in enumerate(offs)]
+        return await localization._shifted_stretches(None, probes, 0.0)
+
+    @pytest.mark.asyncio
+    async def test_three_that_agree_need_no_closer_look(self, monkeypatch):
+        assert await self._find(monkeypatch, [0, -300, -298, -301, 0]) == [(20.0, 80.0, -300.0)]
+
+    @pytest.mark.asyncio
+    async def test_three_that_agree_by_chance_are_not_a_shift(self, monkeypatch):
+        # A real pair in sync, over dialogue: no more alike there.
+        assert await self._find(monkeypatch, [0, 104, 101, 98, 0], run_gain=-0.01) == []
+
+    @pytest.mark.asyncio
+    async def test_fewer_need_a_closer_look(self, monkeypatch):
+        offs = [0, 123, 121, 0]
+        assert await self._find(monkeypatch, offs) == []
+        assert await self._find(monkeypatch, offs, confirmed=True) == [(20.0, 60.0, 122.0)]
+
+    @pytest.mark.asyncio
+    async def test_probes_that_do_not_agree_are_not_a_shift(self, monkeypatch):
+        assert await self._find(monkeypatch, [0, 120, -180, 240, 170, 0]) == []
+
+    @pytest.mark.asyncio
+    async def test_one_odd_probe_does_not_split_a_stretch(self, monkeypatch):
+        offs = [0, -147, -147, -147, -190, -148, -147, -147, 0]
+        assert await self._find(monkeypatch, offs) == [(20.0, 160.0, -147.0)]
+
+    @pytest.mark.asyncio
+    async def test_two_odd_probes_do_not_split_a_stretch(self, monkeypatch):
+        # As measured on a synthetic pair shifted from 657 to 777 s.
+        offs = [1, -147, -147, -175, -148, -147, -147, -3]
+        assert await self._find(monkeypatch, offs, confirmed=[20.0]) == [(20.0, 140.0, -147.0)]
+
+    @pytest.mark.asyncio
+    async def test_back_at_the_delay_splits_a_stretch(self, monkeypatch):
+        offs = [0, 300, 300, 300, 0, 300, 300, 300, 0]
+        assert await self._find(monkeypatch, offs) == [(20.0, 80.0, 300.0), (100.0, 160.0, 300.0)]
+
+    @pytest.mark.asyncio
+    async def test_silence_breaks_a_run(self, monkeypatch):
+        assert await self._find(monkeypatch, [0, 300, 300, None, 300, 0]) == []
+
+    @pytest.mark.parametrize("gain, near, expected", [
+        (0.3, [300, 301, 299, 0], True),
+        (0.17, [300, 301, 0, -40], False),     # a real pair in sync, over dialogue
+        (0.11, [300, 300, 300, 300], False),
+    ])
+    def test_the_closer_look(self, monkeypatch, gain, near, expected):
+        peaks = iter(near)
+        monkeypatch.setattr(localization, "_similarity_gain", lambda *args: gain)
+        monkeypatch.setattr(localization, "_peak_off_ms", lambda *args: next(peaks))
+        assert localization._shift_confirmed(None, 100.0, 300, 0.0) is expected
 
 
 class TestUncoveredSound:

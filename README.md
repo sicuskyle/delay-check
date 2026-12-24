@@ -234,6 +234,18 @@ With a constant delay, a stretch whose content differs (a replaced scene, other 
 
 The content that differs can reach up to 20 s further on either side of the stretch given.
 
+### A stretch out of place
+
+With a constant delay, a stretch where the dub moves away from that delay and then comes back is pointed out as well:
+
+```
+ Note: around 00:16:00.000 - 00:17:00.000 the dub plays 297 ms late,
+ then goes back to the delay above, which does not fix that part;
+ check it by hand.
+```
+
+The times are accurate to about 20 s. Late is easier to forgive than early: people start to notice sound about 45 ms early or 125 ms late (ITU-R BT.1359).
+
 ### Windows slightly off
 
 With a constant delay, a window that measured up to 250 ms off while the windows on both sides agree is pointed out rather than breaking the verdict. It is usually a stretch with only dialogue, where the two languages' syllables line up slightly off while the delay still holds; check it by hand to be sure.
@@ -264,6 +276,7 @@ Swapping the two files gives every delay and jump with the opposite sign and the
 
 - **Differences of more than ~4 minutes** (whole scenes of an Extended or Director's Cut) are not found; the result is usually `not_constant` or `unrelated`.
 - **Replaced content in the middle** is only pointed out with a constant delay, and only when it covers two whole 20 s probes (40-60 s or more, depending on where it falls). With a drift or a progressive delay, it is not checked.
+- **A stretch out of place** has the same limits: only with a constant delay. One shorter than about a minute, or over dialogue alone, can be missed. Shifts of 50 ms or less are not pointed out.
 - **The point given for a jump is a best guess within its span**: inside a pause it can be a few hundred ms from the best place to edit, which is the quietest one in the span.
 - **Variable frame rate (VFR)** sources do not drift steadily and usually come out as `not_constant`.
 - The thresholds were calibrated on a limited set of real pairs (mostly constant delays); see [how-it-works.md](docs/how-it-works.md).

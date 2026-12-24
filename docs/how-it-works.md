@@ -111,6 +111,10 @@ Each probe searches 5 s to either side. Two probes in a row (40 s) peaking more 
 
 The 500 ms threshold was set on one real film, where dialogue moved the peak up to ~320 ms and only 2 of 325 probes went further, never two in a row.
 
+The same probes also find a stretch where the dub leaves the delay and comes back to it between two windows, which would otherwise read as constant at 100%. There the probes all peak at the same other place, more than 50 ms from the delay and within 25 ms of each other; over dialogue they scatter. Three in a row are enough as long as the frames are more alike there than at the delay (a mean similarity at least 0.04 higher): over dialogue three can agree by chance, and then they are not. One or two get a closer look: the frames have to be clearly more alike there (at least 0.14 higher), and three of four more probes, 5 and 10 s to either side, have to peak at the same place. The frames are compared first, as that is quick and discards nearly all of them; on real pairs it added up to about 2.5 s. Real dubs with a shift placed at random: a stretch of 30-40 s is found about two times in three, and one of 90 s nearly always; the rest fall where the files share little but dialogue. The stretch given is accurate to about 20 s on either side.
+
+Voices are not what this goes by: a dubbed voice often starts 80-100 ms after the original one, and that is not a sync error. Music and effects are what both files share.
+
 ## Symmetry
 
 Swapping the two files gives every delay and jump with the opposite sign and the frame-rate conversion the other way round (`23.976 -> 24 fps` becomes `24 -> 23.976 fps`). The regression corpus checks this for every case (see [development.md](development.md#regression-corpus)).

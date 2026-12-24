@@ -191,6 +191,20 @@ def _report_differing(result) -> None:
         )
 
 
+def _report_shifted(result) -> None:
+    for stretch in result.shifted:
+        span = (
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+        )
+        side = "early" if stretch["off_ms"] > 0 else "late"
+        print(
+            f"\n Note: around {span} the dub plays {abs(stretch['off_ms'])} ms {side},\n"
+            " then goes back to the delay above, which does not fix that part;\n"
+            " check it by hand."
+        )
+
+
 def _report_uncovered(result) -> None:
     for stretch in result.uncovered:
         before = "before the dub starts" if stretch["edge"] == "start" else "after the dub ends"
@@ -275,6 +289,7 @@ async def delay_check():
         _report_isolated_windows(result)
         _report_unmatched_edges(result)
         _report_differing(result)
+        _report_shifted(result)
         _report_uncovered(result)
         _report_leftover(result)
         _report_silent_dub(result)

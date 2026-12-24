@@ -91,6 +91,10 @@ def _notes(result: AnalysisResult) -> list[str]:
     for stretch in result.differing:
         notes.append(f"{_span(stretch)} in the reference does not match at this delay: "
                      "the content likely differs there.")
+    for stretch in result.shifted:
+        side = "early" if stretch["off_ms"] > 0 else "late"
+        notes.append(f"Around {_span(stretch)} in the reference the dub plays "
+                     f"{abs(stretch['off_ms'])} ms {side}, then goes back to the delay.")
     for stretch in result.uncovered:
         before = "before the dub starts" if stretch["edge"] == "start" else "after the dub ends"
         notes.append(f"The reference has sound at {_span(stretch)}, {before}: "

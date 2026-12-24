@@ -154,6 +154,16 @@ class TestDescribe:
         assert summary.ok
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in _text(summary)
 
+    def test_a_shifted_stretch_is_pointed_out(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+            correlated_delays=[5000], confidence_percent=100.0,
+            shifted=[{"start_sec": 3000.0, "end_sec": 3060.0, "off_ms": 150}],
+        ))
+
+        assert summary.ok
+        assert "00:50:00.000 - 00:51:00.000 the dub plays 150 ms early" in _text(summary)
+
     def test_sound_only_the_reference_has_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
