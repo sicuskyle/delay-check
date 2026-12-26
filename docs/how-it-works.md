@@ -18,6 +18,8 @@ A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower. T
 
 Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`.
 
+These probes read both files at the same place, so a recap of most of a minute that only one has leaves the unconverted read with almost nothing in common, and stretching the dub can bring the content closer and win without any conversion. When a conversion seems to win, the unconverted dub is therefore searched again up to 240 s to each side, and the conversion as well if it no longer wins clearly; it is applied only if it still passes. Pairs with no sign of a conversion skip this.
+
 Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
 
 ## Phase 1: Window analysis
@@ -29,8 +31,11 @@ Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measur
    - first **where the trend puts it**; if that matches, it is kept;
    - otherwise (or when there is no trend yet) with a **wide search**: up to 240 s of dub on each side of where it should be, counting only positions where the whole reference window lies inside the dub. The better read is kept. This is what finds recaps or removed openings, which move everything after them by more than the ~50 s a single window can see.
 
+   A delay that leaves less than half of the window overlapping, and is more than 1 s from the trend, is measured again the same way even if it correlated: music that repeats a few seconds away can match over so little sound. There a wide read only has to clear `confidence_threshold`.
+
    The trend comes first because content that repeats (the same music cue minutes later) can outscore the right match in a wide search.
-5. Keeps every read inside the files.
+5. When the dub lacks a recap, what both files share ends later in the reference than the shorter file's length. If that is more than half a window later, one more window is added there.
+6. Keeps every read inside the files.
 
 ### Correlation score
 

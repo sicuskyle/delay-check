@@ -19,6 +19,7 @@ from delay_check.commons import echo, run_in_threads
 from delay_check.config import get_config
 from delay_check.fgp import offset_fgp
 from delay_check.utils import get_duration, load_audio_sf, ms_to_seconds
+from delay_check.windowing import WIDE_SEARCH_MIN_OVERLAP, WIDE_SEARCH_SEC, _clamp_start
 
 
 FILM = 24000 / 1001
@@ -39,6 +40,9 @@ PROBE_POSITIONS = (0.2, 0.5, 0.8)
 # never above 1.3x for an unconverted pair or unrelated audio.
 MIN_SCORE_GAIN = 1.5
 
+# A wide probe reads minutes of dub: fewer at a time, to keep memory down.
+WIDE_PROBE_WORKERS = 2
+
 
 def _probe_score(
     ref_sample: Path, dub_sample: Path, ref_duration_sec: float,
@@ -52,6 +56,23 @@ def _probe_score(
     ref_audio = load_audio_sf(ref_sample, ref_start, max_sec)
     dub_audio = load_audio_sf(dub_sample, dub_start, max_sec / ratio)
     _, score = offset_fgp(ref_audio, dub_audio, verbose=False, dub_stretch=ratio)
+    return score
+
+
+def _wide_probe_score(
+    ref_sample: Path, dub_sample: Path, ref_duration_sec: float,
+    dub_duration_sec: float, ratio: float, max_sec: float, position: float,
+) -> float:
+    """_probe_score with the dub searched WIDE_SEARCH_SEC to each side."""
+    span_sec = min(ref_duration_sec, dub_duration_sec * ratio)
+    ref_start = _clamp_start(position * span_sec, ref_duration_sec, max_sec)
+    dub_len = (max_sec + 2 * WIDE_SEARCH_SEC) / ratio
+    dub_start = _clamp_start((ref_start - WIDE_SEARCH_SEC) / ratio, dub_duration_sec, dub_len)
+    _, score = offset_fgp(
+        load_audio_sf(ref_sample, ref_start, max_sec),
+        load_audio_sf(dub_sample, dub_start, dub_len),
+        verbose=False, dub_stretch=ratio, min_overlap_fraction=WIDE_SEARCH_MIN_OVERLAP,
+    )
     return score
 
 
@@ -101,6 +122,26 @@ async def detect_speed_ratio(
     }
 
     label = choose_ratio(scores, config.confidence_threshold)
+    if label is not None:
+        # The probes read both files at the same place. When a recap only one
+        # has moves the rest by most of a window, the unconverted read barely
+        # overlaps, and stretching the dub can bring the content closer and
+        # win without there being a conversion. So the unconverted dub gets a
+        # second chance wherever its content is, and the conversion too when
+        # it no longer wins clearly.
+        async def wide(name: str) -> float:
+            return statistics.median(await run_in_threads(
+                lambda position: _wide_probe_score(
+                    ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
+                    candidates[name], max_sec, position,
+                ),
+                PROBE_POSITIONS, should_stop, workers=WIDE_PROBE_WORKERS,
+            ))
+
+        scores["1"] = max(scores["1"], await wide("1"))
+        if scores[label] < scores["1"] * MIN_SCORE_GAIN:
+            scores[label] = max(scores[label], await wide(label))
+        label = choose_ratio(scores, config.confidence_threshold)
     if label is None:
         echo("    No frame-rate conversion found")
         return {"ratio": 1.0, "label": None, "scores": scores}

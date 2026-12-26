@@ -98,6 +98,14 @@ WIDE_SEARCH_SEC = 240
 # inside the dub read count; see find_offset_fgp.
 WIDE_SEARCH_MIN_OVERLAP = 0.9
 
+# A delay that leaves less than this fraction of the window overlapping was
+# measured on little sound: music that repeats seconds away can match there
+# while the right place overlaps too little to be seen at all. Unless it is
+# within PARTIAL_TREND_MS of the trend, the window is measured again with
+# the whole of it overlapping.
+PARTIAL_OVERLAP_FRACTION = 0.5
+PARTIAL_TREND_MS = 1000
+
 
 def _clamp_start(start: float, duration_sec: float, length_sec: float) -> float:
     """Keeps a read of length_sec inside the file. A tracked or speed-scaled
@@ -188,16 +196,19 @@ async def segment_delays(
 
     segment_results = []
     anchors: list[tuple[float, float]] = []
+    pending = list(segments_times(max_duration_sec, max_sec, n_segments))
+    extended = False
 
     try:
-        for segment, seg_st_time in segments_times(max_duration_sec, max_sec, n_segments):
+        while pending:
+            segment, seg_st_time = pending.pop(0)
             if should_stop is not None and should_stop():
                 raise AnalysisCancelled("Analysis cancelled")
 
             seg_start_ts = ms_to_timestamp(sec_to_ms(seg_st_time))
             print_subt(f" Analyzing Window #{segment} | Start Time: {seg_start_ts}", 50)
 
-            async def measure(predicted_delay_ms: float) -> tuple[int, float, float]:
+            async def measure(predicted_delay_ms: float) -> tuple[int, float, float, int]:
                 ref_start, dub_start = _shifted_starts(seg_st_time, predicted_delay_ms)
                 ref_start = _clamp_start(ref_start, ref_duration_sec, max_sec)
                 dub_start = _clamp_start(dub_start, dub_duration_sec, max_sec / speed_ratio)
@@ -205,7 +216,7 @@ async def segment_delays(
                     ref_sample, dub_sample, ref_start, dub_start, max_sec, speed_ratio
                 )
                 delay = _window_delay_ms(ref_start, dub_start, lag_ms, max_sec, speed_ratio)
-                return delay, score, ref_start
+                return delay, score, ref_start, lag_ms
 
             async def measure_wide(predicted_delay_ms: float) -> tuple[int, float, float]:
                 # The reference stays put; the dub is read around where the
@@ -228,17 +239,21 @@ async def segment_delays(
             def speed_delay_ms(time_sec: float) -> float:
                 return time_sec * (1 - 1 / speed_ratio) * 1000
 
-            delay_ms, corr_score, ref_start = await measure(speed_delay_ms(seg_st_time))
+            delay_ms, corr_score, ref_start, lag_ms = await measure(speed_delay_ms(seg_st_time))
 
             retried = False
             reason = None
+            partial = abs(lag_ms) > max_sec * 1000 * (1 - PARTIAL_OVERLAP_FRACTION)
             if anchors:
                 middle = ref_start + max_sec / 2
                 expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
                 if abs(delay_ms - expected_ms) > deviation_cap_ms:
                     reason = f"diverges from tracked trend ({expected_ms:.0f} ms)"
+                partial = partial and abs(delay_ms - expected_ms) > PARTIAL_TREND_MS
             if reason is None and corr_score < confidence_threshold:
                 reason = "did not correlate"
+            if reason is None and partial:
+                reason = "was measured on little overlap"
 
             if reason is not None:
                 retried = True
@@ -261,13 +276,15 @@ async def segment_delays(
                         and abs(tracked[0] - expected_ms) <= deviation_cap_ms
                     )
                     if settled or tracked[1] > corr_score:
-                        delay_ms, corr_score, ref_start = tracked
+                        delay_ms, corr_score, ref_start = tracked[:3]
                 if not settled:
                     echo(f"    -- searching {WIDE_SEARCH_SEC} s to each side")
                     wide = await measure_wide(predicted_ms)
                     # Keep whichever read matched better: a real jump the
                     # naive read already caught scores the same either way.
-                    if wide[1] > corr_score:
+                    # Over little overlap a high score means less, so there
+                    # a wide read that correlates is enough.
+                    if wide[1] > corr_score or (partial and wide[1] >= confidence_threshold):
                         delay_ms, corr_score, ref_start = wide
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
@@ -289,6 +306,18 @@ async def segment_delays(
                 "Score": corr_score,
                 "Retried": retried,
             })
+
+            # The windows cover the shorter file's length. When the dub lacks
+            # a recap, what both share ends later than that in the reference:
+            # one more window reaches it.
+            if not pending and not extended and anchors:
+                extended = True
+                shared_end = min(
+                    ref_duration_sec, speed_ratio * (dub_duration_sec + anchors[-1][1] / 1000)
+                )
+                if shared_end - max_duration_sec > max_sec * PARTIAL_OVERLAP_FRACTION:
+                    n_segments += 1
+                    pending.append((n_segments, shared_end - max_sec))
 
             if on_window is not None:
                 on_window(segment, n_segments, segment_results[-1])

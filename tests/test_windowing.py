@@ -310,6 +310,70 @@ class TestSegmentDelaysTracking:
         assert results[2]["Score"] == 90.0
 
 
+class TestLargeStartDelay:
+    """A recap only one file has: the naive read overlaps little or nothing."""
+
+    def _patch(self, monkeypatch, responses, lengths=(100_000, 100_000)):
+        scripted = _ScriptedCorrelate(responses)
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(
+            windowing, "get_duration", lambda path: lengths[0 if path.name == "ref.wav" else 1]
+        )
+        monkeypatch.setattr(windowing, "_correlate_window", scripted)
+        return scripted
+
+    @pytest.mark.asyncio
+    async def test_little_overlap_is_searched_wide_even_if_it_correlates(self, monkeypatch):
+        # Repeated music scored 45 over 3 s of overlap; the right place, 30
+        # over the whole window, is the one to keep.
+        scripted = self._patch(monkeypatch, [
+            (-7000, 45.0), (-9000, 30.0), (-9000, 80.0), (-9000, 80.0),
+        ])
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+        assert scripted.margins == [0.0, windowing.WIDE_SEARCH_SEC, 0.0, 0.0]
+        assert (results[0]["Delay"], results[0]["Score"]) == (-9000, 30.0)
+
+    @pytest.mark.asyncio
+    async def test_little_overlap_keeps_the_read_when_wide_does_not_correlate(self, monkeypatch):
+        self._patch(monkeypatch, [(-7000, 45.0), (-9000, 10.0), (-7000, 80.0), (-7000, 80.0)])
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+        assert results[0]["Delay"] == -7000
+
+    @pytest.mark.asyncio
+    async def test_little_overlap_away_from_the_trend_is_read_on_it(self, monkeypatch):
+        # 1.5 s off is inside the trend's cap, but not to be trusted here.
+        scripted = self._patch(monkeypatch, [
+            (-7000, 5.0), (-7000, 60.0),
+            (-5500, 45.0), (0, 70.0),
+            (-7000, 80.0),
+        ])
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+        assert scripted.calls[3] == (45.0, 52.0)
+        assert results[1]["Delay"] == -7000
+
+    @pytest.mark.asyncio
+    async def test_one_more_window_reaches_the_shared_end(self, monkeypatch):
+        # 100 s of dub that start 8 s into the reference end at 108 s.
+        self._patch(
+            monkeypatch,
+            [(8000, 80.0)] * 4 + [(0, 80.0)],  # the first window is also searched wide
+            lengths=(110_000, 100_000),
+        )
+        progress = []
+        results = await segment_delays(
+            Path("ref.wav"), Path("dub.wav"), max_sec=10,
+            on_window=lambda index, total, segment: progress.append((index, total)),
+        )
+        assert progress == [(1, 3), (2, 3), (3, 4), (4, 4)]
+        assert results[-1]["EndSec"] == pytest.approx(108.0)
+        assert results[-1]["Delay"] == 8000
+
+    @pytest.mark.asyncio
+    async def test_no_extra_window_for_a_small_delay(self, monkeypatch):
+        self._patch(monkeypatch, [(4000, 80.0)] * 3, lengths=(110_000, 100_000))
+        assert len(await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)) == 3
+
+
 class TestSegmentDelaysCancellation:
     @pytest.mark.asyncio
     async def test_should_stop_ends_the_analysis_before_the_next_window(self, monkeypatch):

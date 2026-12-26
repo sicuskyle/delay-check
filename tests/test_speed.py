@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
 
+from delay_check import speed
 from delay_check.confidence import mark_reliable
 from delay_check.fgp import stretch_frames
-from delay_check.speed import CANDIDATE_RATIOS, choose_ratio
+from delay_check.speed import CANDIDATE_RATIOS, choose_ratio, detect_speed_ratio
 
 
 class TestStretchFrames:
@@ -60,6 +61,48 @@ class TestChooseRatio:
         scores = self._scores(30.0)
         scores["25/24"] = 40.0
         assert choose_ratio(scores, threshold=20) is None
+
+
+class TestDetectSpeedRatio:
+    def _patch(self, monkeypatch, narrow, wide):
+        """narrow/wide: the score of each candidate; returns the ratios
+        searched wide."""
+        searched = []
+
+        def label(ratio):
+            return next((k for k, r in CANDIDATE_RATIOS.items() if r == ratio), "1")
+
+        def wide_score(ref, dub, ref_sec, dub_sec, ratio, max_sec, position):
+            searched.append(label(ratio))
+            return wide[label(ratio)]
+
+        monkeypatch.setattr(speed, "get_duration", lambda path: 2_500_000)
+        monkeypatch.setattr(speed, "_probe_score", lambda *a: narrow.get(label(a[4]), 10.0))
+        monkeypatch.setattr(speed, "_wide_probe_score", wide_score)
+        return searched
+
+    @pytest.mark.asyncio
+    async def test_a_recap_is_not_taken_for_a_conversion(self, monkeypatch):
+        # Observed with a 52 s recap: 25/24 brought the content closer.
+        self._patch(monkeypatch, {"1": 15.6, "25/24": 25.3}, {"1": 35.0, "25/24": 25.3})
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["ratio"] == 1.0
+
+    @pytest.mark.asyncio
+    async def test_a_conversion_is_checked_against_the_unconverted_dub_only(self, monkeypatch):
+        searched = self._patch(monkeypatch, {"1": 12.7, "25/24": 50.0}, {"1": 16.0})
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] == "25/24"
+        assert set(searched) == {"1"}
+
+    @pytest.mark.asyncio
+    async def test_a_conversion_with_a_recap_is_searched_wide_too(self, monkeypatch):
+        self._patch(monkeypatch, {"1": 12.0, "25/24": 22.0}, {"1": 16.0, "25/24": 50.0})
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] == "25/24"
+
+    @pytest.mark.asyncio
+    async def test_no_wide_search_without_a_suspected_conversion(self, monkeypatch):
+        searched = self._patch(monkeypatch, {"1": 50.0}, {})
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+        assert searched == []
 
 
 class TestMarkReliable:
