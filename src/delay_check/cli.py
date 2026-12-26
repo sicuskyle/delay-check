@@ -16,6 +16,7 @@ from delay_check.api import run, Verdict
 from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import describe_step, print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
+from delay_check.localization import hard_to_notice
 from delay_check.plan import PlanError, build_plan, default_plan_path, write_plan
 
 
@@ -198,10 +199,13 @@ def _report_shifted(result) -> None:
             f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
         )
         side = "early" if stretch["off_ms"] > 0 else "late"
+        advice = (
+            "\n sound this little late is probably not noticeable."
+            if hard_to_notice(stretch["off_ms"]) else "\n check it by hand."
+        )
         print(
             f"\n Note: around {span} the dub plays {abs(stretch['off_ms'])} ms {side},\n"
-            " then goes back to the delay above, which does not fix that part;\n"
-            " check it by hand."
+            f" then goes back to the delay above, which does not fix that part;{advice}"
         )
 
 

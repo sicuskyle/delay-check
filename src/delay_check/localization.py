@@ -118,6 +118,17 @@ SHIFT_NEAR_SEC = (-10.0, -5.0, 5.0, 10.0)
 SHIFT_NEAR_AGREE_MS = 10
 SHIFT_NEAR_MIN = 3
 
+# A stretch that plays late by less than this (ms) is still pointed out, but
+# marked as hard to notice: late sound is noticed from about 125 ms, early
+# sound from about 45 (ITU-R BT.1359), so an early one is never marked.
+SHIFT_NOTICED_LATE_MS = 100
+
+
+def hard_to_notice(off_ms: int) -> bool:
+    """Whether a shifted stretch (positive: early) likely goes unnoticed."""
+    return -SHIFT_NOTICED_LATE_MS < off_ms < 0
+
+
 # Sound only the reference has at an edge (see uncovered_sound) is pointed
 # out from this much of it (s); less is a click or the tail of a fade.
 UNCOVERED_MIN_SOUND_SEC = 0.5

@@ -164,6 +164,16 @@ class TestDescribe:
         assert summary.ok
         assert "00:50:00.000 - 00:51:00.000 the dub plays 150 ms early" in _text(summary)
 
+    def test_only_a_barely_late_stretch_is_marked(self):
+        for off_ms, marked in ((-70, True), (-99, True), (-100, False), (70, False)):
+            text = _text(describe(AnalysisResult(
+                segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,
+                correlated_delays=[5000], confidence_percent=100.0,
+                shifted=[{"start_sec": 3000.0, "end_sec": 3060.0, "off_ms": off_ms}],
+            )))
+            assert f"the dub plays {abs(off_ms)} ms" in text
+            assert ("probably not noticeable" in text) is marked
+
     def test_sound_only_the_reference_has_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,

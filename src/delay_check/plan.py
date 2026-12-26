@@ -41,6 +41,7 @@ from pathlib import Path
 from delay_check import __version__
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.fileinfo import FileInfo
+from delay_check.localization import hard_to_notice
 from delay_check.utils import ms_to_timestamp, sec_to_ms
 
 PLAN_FORMAT = "delay-sync"
@@ -94,7 +95,8 @@ def _notes(result: AnalysisResult) -> list[str]:
     for stretch in result.shifted:
         side = "early" if stretch["off_ms"] > 0 else "late"
         notes.append(f"Around {_span(stretch)} in the reference the dub plays "
-                     f"{abs(stretch['off_ms'])} ms {side}, then goes back to the delay.")
+                     f"{abs(stretch['off_ms'])} ms {side}, then goes back to the delay."
+                     + (" Probably not noticeable." if hard_to_notice(stretch["off_ms"]) else ""))
     for stretch in result.uncovered:
         before = "before the dub starts" if stretch["edge"] == "start" else "after the dub ends"
         notes.append(f"The reference has sound at {_span(stretch)}, {before}: "

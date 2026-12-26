@@ -244,7 +244,7 @@ With a constant delay, a stretch where the dub moves away from that delay and th
  check it by hand.
 ```
 
-The times are accurate to about 20 s. Late is easier to forgive than early: people start to notice sound about 45 ms early or 125 ms late (ITU-R BT.1359).
+The times are accurate to about 20 s. Late is easier to forgive than early: people start to notice sound about 45 ms early or 125 ms late (ITU-R BT.1359). A stretch less than 100 ms late is still pointed out, but the note says it is probably not noticeable instead of asking to check it.
 
 ### Windows slightly off
 

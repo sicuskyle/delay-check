@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.drift import describe_start, describe_step
+from delay_check.localization import hard_to_notice
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
@@ -124,7 +125,9 @@ def _shifted_lines(result: AnalysisResult) -> list[str]:
         f"Around {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
         f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} the dub plays "
         f"{abs(stretch['off_ms'])} ms {'early' if stretch['off_ms'] > 0 else 'late'}, then goes "
-        "back to this delay, which does not fix that part. Check it by hand."
+        "back to this delay, which does not fix that part. "
+        + ("Sound this little late is probably not noticeable."
+           if hard_to_notice(stretch["off_ms"]) else "Check it by hand.")
         for stretch in result.shifted
     ]
 

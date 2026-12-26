@@ -77,6 +77,13 @@ class TestBuild:
         assert len(notes) == 5
         assert any("00:10:00.000 - 00:11:00.000" in note for note in notes)
 
+    def test_a_barely_late_stretch_is_marked(self, tmp_path):
+        result = _constant(shifted=[{"start_sec": 900.0, "end_sec": 960.0, "off_ms": -70}])
+        notes = build_plan(result, *_files(tmp_path))["notes"]
+        assert len(notes) == 1
+        assert "70 ms late" in notes[0]
+        assert "Probably not noticeable" in notes[0]
+
     def test_the_track_of_a_video(self, tmp_path):
         ref, dub = _files(tmp_path, "ref.mkv", "dub.mkv")
         ref.track_index, dub.track_index = 2, 1
