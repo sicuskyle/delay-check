@@ -111,7 +111,14 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_edges is not None and edges != expected_edges:
         return "FAIL", f"expected unmatched edges {expected_edges}, got {found}"
 
-    # Likewise for stretches whose content differs (constant verdict only).
+    # Likewise for jumps that should not be applied as they are.
+    if result.jumps_doubt is not None:
+        found += f", doubtful jumps ({result.jumps_doubt})"
+    doubt = case.get("doubtful_jumps")
+    if doubt is not None and doubt != (result.jumps_doubt is not None):
+        return "FAIL", f"expected doubtful jumps {doubt}, got {found}"
+
+    # Likewise for stretches whose content differs.
     if result.differing:
         found += ", differing " + ", ".join(
             f"{s['start_sec']:.0f}-{s['end_sec']:.0f}s" for s in result.differing
@@ -221,7 +228,8 @@ def swapped(case: dict) -> dict:
     else:
         mirror.pop("step_positions_dub_sec", None)
     for key in (
-        "drift_percent", "unmatched_edges", "uncovered", "leftover", "silent_dub", "both_ways",
+        "drift_percent", "unmatched_edges", "doubtful_jumps", "uncovered", "leftover",
+        "silent_dub", "both_ways",
     ):
         mirror.pop(key, None)
     return mirror

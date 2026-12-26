@@ -4,8 +4,9 @@ import soundfile as sf
 
 from delay_check import localization
 from delay_check.localization import (
-    _Files, _join_split_jumps, _read, _with_silence, edge_matches, locate_step,
-    leftover_sound, locate_steps, silent_dub_sound, split_step, sweep_content, switch_scores,
+    _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
+    leftover_sound, locate_step, locate_steps, silent_dub_sound, split_step,
+    sweep_between_jumps, sweep_content, switch_scores,
     switch_span, uncovered_sound, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
@@ -340,6 +341,71 @@ class TestSweepContent:
 
         with pytest.raises(AnalysisCancelled):
             await sweep_content(files, 0.0, should_stop=lambda: True)
+
+
+class TestSweepBetweenJumps:
+    """The dub lacks 60-75 s and 150-170 s of a 300 s programme."""
+
+    def _files(self, tmp_path):
+        programme = _programme(300.0)
+        dub = np.r_[programme[: 60 * SR], programme[75 * SR: 150 * SR], programme[170 * SR:]]
+        ref_path, dub_path = tmp_path / "ref.wav", tmp_path / "dub.wav"
+        sf.write(ref_path, programme, SR)
+        sf.write(dub_path, dub, SR)
+        return _Files(ref_path, dub_path)
+
+    @pytest.mark.asyncio
+    async def test_right_jumps_explain_everything(self, tmp_path):
+        progressive = {"start_delay_ms": 0, "steps": [
+            {"ref_sec": 60.0, "jump_ms": 15_000}, {"ref_sec": 150.0, "jump_ms": 20_000},
+        ]}
+
+        stretches, probed_sec = await sweep_between_jumps(self._files(tmp_path), progressive)
+
+        assert stretches == []
+        assert 200.0 <= probed_sec <= 265.0
+
+    @pytest.mark.asyncio
+    async def test_two_jumps_seen_as_one_leave_a_stretch_that_does_not_match(self, tmp_path):
+        progressive = {"start_delay_ms": 0, "steps": [{"ref_sec": 60.0, "jump_ms": 35_000}]}
+
+        [(start, end)], _ = await sweep_between_jumps(self._files(tmp_path), progressive)
+
+        assert start == pytest.approx(95.0, abs=1) and 150.0 <= end <= 175.0
+
+    @pytest.mark.asyncio
+    async def test_a_cut_goes_on_right_where_it_is(self, tmp_path):
+        # Swapped, the same two scenes are cut from the dub.
+        files = self._files(tmp_path)
+        files = _Files(tmp_path / "dub.wav", tmp_path / "ref.wav")
+        progressive = {"start_delay_ms": 0, "steps": [
+            {"ref_sec": 60.0, "jump_ms": -15_000}, {"ref_sec": 135.0, "jump_ms": -20_000},
+        ]}
+
+        assert (await sweep_between_jumps(files, progressive))[0] == []
+
+
+class TestJumpsOutOfOrder:
+    def _step(self, jump_ms, first, last):
+        return {"jump_ms": jump_ms, "span_dub_sec": (first, last)}
+
+    def test_a_jump_before_the_one_it_follows(self):
+        # Observed between two cuts of a film: a window matched another scene.
+        steps = [self._step(179_020, 3802.1, 3802.2), self._step(-112_368, 3645.2, 3665.1)]
+        assert jumps_out_of_order(steps)
+
+    def test_a_jump_inside_what_the_one_before_cuts(self):
+        steps = [self._step(-30_000, 100.0, 101.0), self._step(2000, 115.0, 116.0)]
+        assert jumps_out_of_order(steps)
+
+    def test_in_order(self):
+        steps = [self._step(-30_000, 100.0, 101.0), self._step(2000, 131.0, 140.0)]
+        assert not jumps_out_of_order(steps)
+        assert not jumps_out_of_order(steps[:1])
+
+    def test_two_close_jumps_can_swap_within_their_spans(self):
+        steps = [self._step(2000, 100.0, 110.0), self._step(1500, 98.0, 105.0)]
+        assert not jumps_out_of_order(steps)
 
 
 class TestShiftedStretches:

@@ -33,7 +33,9 @@ delay-sync takes them:
 
 Only a constant or a progressive delay makes a plan. A speed difference
 needs a tempo change, which delay-sync does not do; a delay that is not
-constant, or audio that is not related, has nothing to apply.
+constant, or audio that is not related, has nothing to apply. Neither does a
+progressive one whose jumps do not explain the file (jumps_doubt): applied,
+it would look finished with whole scenes out of place.
 """
 import json
 from pathlib import Path
@@ -76,6 +78,8 @@ def why_no_plan(result: AnalysisResult) -> str | None:
     if result.verdict is Verdict.PROGRESSIVE:
         if any("dub_sec" not in step for step in result.progressive["steps"]):
             return "a jump could not be located: only the windows it is between are known"
+        if result.jumps_doubt is not None:
+            return result.jumps_doubt
     if result.ref_length_sec is None:
         return "the length of the reference could not be measured"
     return None
@@ -90,8 +94,12 @@ def _notes(result: AnalysisResult) -> list[str]:
         notes.append(f"The {part} ({_span(edge)} in the reference) does not match: "
                      "check it by hand.")
     for stretch in result.differing:
-        notes.append(f"{_span(stretch)} in the reference does not match at this delay: "
-                     "the content likely differs there.")
+        if result.verdict is Verdict.PROGRESSIVE:
+            notes.append(f"{_span(stretch)} in the reference does not match with the jumps "
+                         "fixed: the content differs there or a jump is missing.")
+        else:
+            notes.append(f"{_span(stretch)} in the reference does not match at this delay: "
+                         "the content likely differs there.")
     for stretch in result.shifted:
         side = "early" if stretch["off_ms"] > 0 else "late"
         notes.append(f"Around {_span(stretch)} in the reference the dub plays "

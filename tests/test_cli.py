@@ -132,6 +132,22 @@ class TestDelayCheckOutcomes:
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in out
 
     @pytest.mark.asyncio
+    async def test_jumps_in_doubt_say_so_and_list_what_does_not_match(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.PROGRESSIVE, median_delay_ms=1000, progressive=_PROGRESSIVE,
+            jumps_doubt="two of the jumps contradict each other",
+            differing=[{"start_sec": 3000.0, "end_sec": 3060.0},
+                       {"start_sec": 3600.0, "end_sec": 3640.0}],
+        )
+
+        assert await cli.delay_check() is None
+        out = capsys.readouterr().out
+        assert "do not apply these jumps as they are: two of the jumps contradict" in out
+        assert "different cuts" in out
+        assert out.count("still does not match at:") == 1
+        assert "00:50:00.000 - 00:51:00.000" in out and "01:00:00.000 - 01:00:40.000" in out
+
+    @pytest.mark.asyncio
     async def test_a_shifted_stretch_is_pointed_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=-10,

@@ -154,6 +154,20 @@ class TestDescribe:
         assert summary.ok
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in _text(summary)
 
+    def test_jumps_in_doubt_say_so_and_list_what_does_not_match(self):
+        summary = describe(AnalysisResult(
+            segments=[], verdict=Verdict.PROGRESSIVE,
+            progressive={"start_delay_ms": 0, "total_jump_ms": 40_000, "steps": [{
+                "before_time_sec": 0.0, "after_time_sec": 60.0, "before_delay_ms": 0,
+                "after_delay_ms": 40_000, "jump_ms": 40_000,
+            }]},
+            jumps_doubt="two of the jumps contradict each other",
+            differing=[{"start_sec": 3000.0, "end_sec": 3060.0}],
+        ))
+        doubt, stretch = summary.details[-2:]
+        assert doubt.startswith("Do not apply these jumps as they are: two of the jumps")
+        assert "does not match at 00:50:00.000 - 00:51:00.000" in stretch
+
     def test_a_shifted_stretch_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=5000,

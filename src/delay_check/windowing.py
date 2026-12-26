@@ -199,7 +199,8 @@ async def segment_delays(
     segment_results = []
     anchors: list[tuple[float, float]] = []
     pending = list(segments_times(max_duration_sec, max_sec, n_segments))
-    extended = False
+    spacing_sec = max((max_duration_sec - max_sec) / max(n_segments - 1, 1), max_sec)
+    covered_sec = max_duration_sec
 
     try:
         while pending:
@@ -324,16 +325,18 @@ async def segment_delays(
             })
 
             # The windows cover the shorter file's length. When the dub lacks
-            # a recap, what both share ends later than that in the reference:
-            # one more window reaches it.
-            if not pending and not extended and anchors:
-                extended = True
+            # a recap or whole scenes, what both share ends later than that in
+            # the reference: more windows, no further apart than the others,
+            # reach it. Each one can move that end again.
+            if not pending and anchors:
                 shared_end = min(
                     ref_duration_sec, speed_ratio * (dub_duration_sec + anchors[-1][1] / 1000)
                 )
-                if shared_end - max_duration_sec > max_sec * PARTIAL_OVERLAP_FRACTION:
+                if shared_end - covered_sec > max_sec * PARTIAL_OVERLAP_FRACTION:
                     n_segments += 1
-                    pending.append((n_segments, shared_end - max_sec))
+                    next_start = min(seg_st_time + spacing_sec, shared_end - max_sec)
+                    covered_sec = next_start + max_sec
+                    pending.append((n_segments, next_start))
 
             if on_window is not None:
                 on_window(segment, n_segments, segment_results[-1])

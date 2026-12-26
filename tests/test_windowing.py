@@ -400,6 +400,35 @@ class TestLargeStartDelay:
         assert results[-1]["Delay"] == 8000
 
     @pytest.mark.asyncio
+    async def test_windows_reach_the_end_of_a_dub_that_lacks_scenes(self, monkeypatch):
+        # 100 s of dub against 300 s of reference. By the last planned window
+        # the dub runs 100 s behind; the first one added finds 150 s, which
+        # moves the end both share again, from 200 to 250 s.
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(
+            windowing, "get_duration", lambda path: 300_000 if path.name == "ref.wav" else 100_000
+        )
+
+        async def correlate(ref, dub, ref_start, dub_start, max_sec, ratio=1.0, margin_sec=0.0):
+            true_ms = 0 if ref_start < 40 else 100_000 if ref_start < 100 else 150_000
+            lag_ms = true_ms - (ref_start - dub_start) * 1000
+            return (lag_ms, 80.0) if abs(lag_ms) <= margin_sec * 2000 + 5000 else (0, 1.0)
+
+        monkeypatch.setattr(windowing, "_correlate_window", correlate)
+        monkeypatch.setattr(
+            windowing, "_window_delay_ms",
+            lambda ref_start, dub_start, lag_ms, max_sec, ratio=1.0:
+                (ref_start - dub_start) * 1000 + lag_ms,
+        )
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
+        starts = [s["StartSec"] for s in results]
+        assert starts[:3] == [0.0, 45.0, 90.0]
+        assert all(0 < b - a <= 45.0 for a, b in zip(starts, starts[1:]))
+        assert results[-1]["EndSec"] == pytest.approx(250.0)
+
+    @pytest.mark.asyncio
     async def test_no_extra_window_for_a_small_delay(self, monkeypatch):
         self._patch(monkeypatch, [(4000, 80.0)] * 3, lengths=(110_000, 100_000))
         assert len(await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)) == 3

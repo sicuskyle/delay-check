@@ -179,7 +179,27 @@ def _report_unmatched_edges(result) -> None:
         )
 
 
+def _report_jumps_doubt(result) -> None:
+    if result.jumps_doubt is not None:
+        print(
+            f"\n Note: do not apply these jumps as they are: {result.jumps_doubt}.\n"
+            " The files may be different cuts (a Director's Cut, an extended version)."
+        )
+
+
 def _report_differing(result) -> None:
+    if result.differing and result.verdict is Verdict.PROGRESSIVE:
+        print("\n Note: with the jumps above fixed, the reference still does not match at:")
+        for stretch in result.differing:
+            print(
+                f"    {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+                f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+            )
+        print(
+            " The content differs there (a replaced scene, other music) or a jump is\n"
+            " missing; check those parts by hand."
+        )
+        return
     for stretch in result.differing:
         span = (
             f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
@@ -291,6 +311,7 @@ async def delay_check():
 
         delay = _report_result(result, dub_file_info)
         _report_isolated_windows(result)
+        _report_jumps_doubt(result)
         _report_unmatched_edges(result)
         _report_differing(result)
         _report_shifted(result)

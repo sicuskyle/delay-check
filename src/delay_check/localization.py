@@ -104,6 +104,11 @@ SWEEP_SEARCH_SEC = 5.0
 SWEEP_OFF_MS = 500
 SWEEP_MIN_PROBES = 2
 
+# A jump of this much (ms) is a scene, not a longer pause: the files may be
+# different cuts, where changes closer together than the windows can be
+# missed, so what the jumps leave in step is probed (see sweep_between_jumps).
+SCENE_JUMP_MS = 10_000
+
 # A stretch where the dub leaves the delay and comes back between two
 # windows (see _shifted_stretches): how far (ms) from the delay its probes
 # peak at least, and how closely they agree. SHIFT_SURE_PROBES in a row that
@@ -671,6 +676,54 @@ async def sweep_content(
     probes = list(zip(starts, offs))
     shifted = await _shifted_stretches(files, probes, delay_ms, should_stop)
     return _differing_stretches(probes, shifted), shifted
+
+
+def jumps_out_of_order(steps: list[dict]) -> bool:
+    """Whether a located jump is, in the dub, before the end of the one it
+    comes after in the reference. Applying both would play a stretch of the
+    dub twice, so at least one window matched the wrong scene. Only what the
+    spans cannot explain counts: two close jumps can swap within theirs.
+    """
+    for earlier, later in zip(steps, steps[1:]):
+        cut_sec = max(-earlier["jump_ms"], 0) / 1000
+        if later["span_dub_sec"][1] < earlier["span_dub_sec"][0] + cut_sec:
+            return True
+    return False
+
+
+async def sweep_between_jumps(
+    files: _Files, progressive: dict, should_stop=None,
+) -> tuple[list[tuple[float, float]], float]:
+    """(stretches, probed_sec): stretches of the reference that do not match
+    once every jump is fixed, as (start_sec, end_sec), and how much of it
+    was probed.
+
+    Same probes as sweep_content, each stretch between two jumps at its own
+    delay. There the delay found holds and other content is a replaced scene;
+    here it can also be two jumps that no window came between, seen as one.
+    """
+    probes = []    # (stretch, ref_start, delay_ms)
+    delay_ms = progressive["start_delay_ms"]
+    start = _common_span(files, delay_ms)[0]
+    for index, step in enumerate([*progressive["steps"], None]):
+        last = _common_span(files, delay_ms)[1]
+        end = last if step is None else min(step["ref_sec"], last)
+        while start + PROBE_SEC <= end + 1e-6:
+            probes.append((index, start, delay_ms))
+            start += PROBE_SEC
+        if step is not None:
+            delay_ms += step["jump_ms"]
+            start = step["ref_sec"] + max(step["jump_ms"], 0) / 1000
+
+    offs = await run_in_threads(
+        lambda probe: _sweep_probe(files, probe[1], probe[2]), probes, should_stop
+    )
+    stretches = []
+    for index in range(len(progressive["steps"]) + 1):
+        stretches += _differing_stretches(
+            [(ref_start, off) for (i, ref_start, _), off in zip(probes, offs) if i == index], []
+        )
+    return stretches, len(probes) * PROBE_SEC
 
 
 def _normalized_frames(audio: np.ndarray, sr: int, stretch: float = 1.0) -> np.ndarray:

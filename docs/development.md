@@ -78,6 +78,7 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 | `drift_percent`, `conversion` | The speed difference and the frame-rate conversion named |
 | `unmatched_edges` | Which edges are reported as not matching (`["start"]`, `["end"]`, ...) |
 | `differing` | How many stretches the content sweep reports |
+| `doubtful_jumps` | Whether the jumps found should not be applied as they are (`true`/`false`) |
 | `shifted_ms` | How far each stretch out of place is from the delay (`[-300]`; `[]` for none) |
 | `uncovered` | Which edges have sound the dub lacks once corrected (`["start"]`, `["end"]`, ...) |
 | `leftover` | Which edges have dub sound where the reference is still silent (`["start"]`, ...) |

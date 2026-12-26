@@ -179,6 +179,22 @@ The result gives the delay the file starts with and where to fix each jump, in o
 - A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there).
 - Each point comes with the **span** the jump can be anywhere in. Inside a pause there is nothing to align, so any point of it fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
 
+When a jump is as long as a scene, the parts between jumps are checked too. What still does not match is listed:
+
+```
+ Note: with the jumps above fixed, the reference still does not match at:
+    00:27:00.000 - 00:28:00.000
+ The content differs there (a replaced scene, other music) or a jump is
+ missing; check those parts by hand.
+```
+
+Two cuts of a film can have more changes than the tool can tell apart. When the jumps contradict each other, or too much of the reference still does not match, they are only a guide and no [plan](#plan-for-delay-sync) is written:
+
+```
+ Note: do not apply these jumps as they are: two of the jumps contradict each other, so at least one is wrong.
+ The files may be different cuts (a Director's Cut, an extended version).
+```
+
 ### Intros and endings
 
 Intros and endings are where the two tracks most often differ. How each case comes out:
@@ -268,7 +284,7 @@ delay-sync, a separate tool, applies what this tool finds without re-encoding th
 - how long the **reference's audio track** lasts, so the dub ends there once everything else is done. It is the length of the extracted sample, which is the whole track decoded: the header of a raw AAC stream only estimates it from the bitrate, and raw DTS and FLAC streams have none;
 - **notes**: what the analysis pointed out that the plan does not fix (content that differs, sound only the reference has, a window slightly off), to check by hand.
 
-Every time in it is in the dub as it is, before any edit. Only a constant or progressive delay makes a plan: a timebase drift needs a tempo change, which delay-sync does not do, and a delay that is not constant or audio that is not related has nothing to apply.
+Every time in it is in the dub as it is, before any edit. Only a constant or progressive delay makes a plan: a timebase drift needs a tempo change, which delay-sync does not do, and a delay that is not constant or audio that is not related has nothing to apply. Jumps marked as not to be applied make no plan either.
 
 ### Swapping reference and dubbed
 
@@ -276,8 +292,8 @@ Swapping the two files gives every delay and jump with the opposite sign and the
 
 ## Known limitations
 
-- **Differences of more than ~4 minutes** (whole scenes of an Extended or Director's Cut) are not found; the result is usually `not_constant` or `unrelated`.
-- **Replaced content in the middle** is only pointed out with a constant delay, and only when it covers two whole 20 s probes (40-60 s or more, depending on where it falls). With a drift or a progressive delay, it is not checked.
+- **Different cuts** (theatrical against Extended or Director's Cut): scenes that are missing are found, each up to ~4 minutes long, but not when several fall close together. The result then says the jumps should not be applied and gives no plan.
+- **Replaced content in the middle** is only pointed out with a constant delay, or a progressive one with a jump of 10 s or more, and only when it covers two whole 20 s probes (40-60 s or more, depending on where it falls). With a drift, or with shorter jumps, it is not checked.
 - **A stretch out of place** has the same limits: only with a constant delay. One shorter than about a minute, or over dialogue alone, can be missed. Shifts of 50 ms or less are not pointed out.
 - **The point given for a jump is a best guess within its span**: inside a pause it can be a few hundred ms from the best place to edit, which is the quietest one in the span.
 - **Variable frame rate (VFR)** sources do not drift steadily and usually come out as `not_constant`.
@@ -297,7 +313,7 @@ Install FFmpeg and add it to your system PATH.
 
 ### Unrelated, but the files are the same title
 **Possible causes:**
-- Different cuts/versions (Director's Cut, Extended, Theatrical, Unrated, etc.) with scenes added, removed or reordered by more than ~4 minutes
+- Different cuts/versions (Director's Cut, Extended, Theatrical, Unrated, etc.) with single scenes of more than ~4 minutes added or removed, or scenes reordered
 - Different music across the whole file
 - Too few windows correlate: dialogue-only content shares little sound between languages
 

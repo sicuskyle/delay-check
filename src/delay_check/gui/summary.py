@@ -111,7 +111,27 @@ def _isolated_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _jumps_doubt_lines(result: AnalysisResult) -> list[str]:
+    if result.jumps_doubt is None:
+        return []
+    return [
+        f"Do not apply these jumps as they are: {result.jumps_doubt}. The files may be "
+        "different cuts (a Director's Cut, an extended version)."
+    ]
+
+
 def _differing_lines(result: AnalysisResult) -> list[str]:
+    if result.differing and result.verdict is Verdict.PROGRESSIVE:
+        spans = ", ".join(
+            f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+            f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))}"
+            for stretch in result.differing
+        )
+        return [
+            f"With the jumps fixed, the reference still does not match at {spans}: the "
+            "content differs there (a replaced scene, other music) or a jump is missing. "
+            "Check those parts by hand."
+        ]
     return [
         f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
         f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} does not match at this delay: "
@@ -170,7 +190,8 @@ def _silent_dub_lines(result: AnalysisResult) -> list[str]:
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
-        _isolated_lines(result) + _edge_lines(result) + _differing_lines(result)
+        _jumps_doubt_lines(result) + _isolated_lines(result) + _edge_lines(result)
+        + _differing_lines(result)
         + _shifted_lines(result) + _uncovered_lines(result) + _leftover_lines(result)
         + _silent_dub_lines(result)
     )

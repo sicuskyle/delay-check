@@ -594,6 +594,59 @@ class TestRun:
         assert result.verdict is Verdict.PROGRESSIVE
         assert result.differing == []
 
+    async def _run_with_jumps(self, monkeypatch, jumps_ms, swept, spans=None):
+        """run() on a progressive delay located with these jumps, the sweep
+        between them finding `swept`; also the number of sweeps."""
+        async def located(ref, dub, progressive, should_stop=None, ratio=1.0):
+            return [
+                {"jump_ms": ms, "ref_sec": 1000.0 * i, "dub_sec": 1000.0 * i, "action": "insert",
+                 "span_ref_sec": (1000.0 * i, 1000.0 * i), "before_delay_ms": 0,
+                 "after_delay_ms": ms, "span_dub_sec": (spans or {}).get(i, (1000.0 * i,) * 2)}
+                for i, ms in enumerate(jumps_ms, start=1)
+            ]
+
+        sweeps = []
+
+        async def sweep(files, progressive, should_stop=None):
+            sweeps.append(progressive)
+            return swept
+
+        self._patch(monkeypatch, self._STEPPED, located)
+        monkeypatch.setattr(api, "sweep_between_jumps", sweep)
+        return await api.run("ref.wav", "dub.wav"), len(sweeps)
+
+    @pytest.mark.asyncio
+    async def test_short_jumps_are_not_swept(self, monkeypatch):
+        # Longer pauses, as in most episodes: no time spent on them.
+        result, sweeps = await self._run_with_jumps(monkeypatch, [2000, 1400], None)
+        assert sweeps == 0
+        assert result.jumps_doubt is None
+
+    @pytest.mark.asyncio
+    async def test_a_little_that_does_not_match_is_noted_without_doubting_the_jumps(
+        self, monkeypatch
+    ):
+        result, sweeps = await self._run_with_jumps(
+            monkeypatch, [2000, 40_000], ([(500.0, 560.0)], 4000.0)
+        )
+        assert sweeps == 1
+        assert result.differing == [{"start_sec": 500.0, "end_sec": 560.0}]
+        assert result.jumps_doubt is None
+
+    @pytest.mark.asyncio
+    async def test_too_much_that_does_not_match_puts_the_jumps_in_doubt(self, monkeypatch):
+        result, _ = await self._run_with_jumps(
+            monkeypatch, [40_000, 25_000], ([(500.0, 700.0), (1500.0, 1700.0)], 4000.0)
+        )
+        assert result.jumps_doubt.startswith("10% of the reference still does not match")
+
+    @pytest.mark.asyncio
+    async def test_jumps_that_contradict_each_other_are_in_doubt(self, monkeypatch):
+        result, _ = await self._run_with_jumps(
+            monkeypatch, [2000, 1500], ([], 4000.0), spans={2: (900.0, 950.0)}
+        )
+        assert "contradict each other" in result.jumps_doubt
+
     @pytest.mark.asyncio
     async def test_an_ending_that_differs_inside_a_matching_window_is_noted(
         self, monkeypatch

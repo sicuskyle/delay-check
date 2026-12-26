@@ -109,6 +109,20 @@ class TestNoPlan:
                     "jump_ms")}
         assert "could not be located" in why_no_plan(_progressive(_LOCATED, bracket))
 
+    def test_jumps_in_doubt(self, tmp_path):
+        result = _progressive(_LOCATED)
+        result.jumps_doubt = "two of the jumps contradict each other"
+        assert why_no_plan(result) == "two of the jumps contradict each other"
+        with pytest.raises(PlanError, match="contradict"):
+            build_plan(result, *_files(tmp_path))
+
+    def test_a_stretch_the_jumps_do_not_explain_is_a_note(self, tmp_path):
+        result = _progressive(_LOCATED)
+        result.differing = [{"start_sec": 1620.0, "end_sec": 1680.0}]
+        [note] = build_plan(result, *_files(tmp_path))["notes"]
+        assert note.startswith("00:27:00.000 - 00:28:00.000 in the reference does not match")
+        assert "a jump is missing" in note
+
     def test_without_the_reference_length(self):
         assert "length" in why_no_plan(_constant(ref_length_sec=None))
 

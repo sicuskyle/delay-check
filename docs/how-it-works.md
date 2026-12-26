@@ -34,7 +34,7 @@ Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measur
    A delay that leaves less than half of the window overlapping, and is more than 1 s from the trend, is measured again even if it correlated: music that repeats a few seconds away can match over so little sound, and so can nothing at all. First where the trend puts it, then where the delay found says it is, and last with a wide search, which there only has to clear `confidence_threshold`. If the whole window correlates nowhere, what it measured does not guide the next windows, and only counts when another window measures the same delay. On a real dub already in sync but silent under a 52 s recap, the first window matched 47 s away by chance, scoring 20.46 over 13 s.
 
    The trend comes first because content that repeats (the same music cue minutes later) can outscore the right match in a wide search.
-5. When the dub lacks a recap, what both files share ends later in the reference than the shorter file's length. If that is more than half a window later, one more window is added there.
+5. When the dub lacks a recap or whole scenes, what both files share ends later in the reference than the shorter file's length. While that is more than half a window later than the last window, one more is added, no further from it than the others are from each other. Each one can move that end again. Between two cuts of a film, 3:00 and 2:32 long, a single window at the end left 23 minutes unmeasured, with a jump of 192 s in them.
 6. Keeps every read inside the files.
 
 ### Correlation score
@@ -83,7 +83,16 @@ How well it does: on the synthetic corpus, both ways, every real jump point fall
 
 ## Phase 4: Intro, ending and content checks
 
-The windows only sample the file, and a window still matches when part of it differs. These checks look closer at the edges and, for a constant delay, at the whole file. They add notes; they never change the verdict.
+The windows only sample the file, and a window still matches when part of it differs. These checks look closer at the edges and, for a constant delay or one that jumps by whole scenes, at the whole file. They add notes; they never change the verdict.
+
+### Jumps that do not explain the file
+
+Different cuts of a film (theatrical against Director's Cut) can have more changes than there are windows. Two changes with no window between them come out as one jump, and what is between them ends up out of place. Two checks look for that in a progressive delay:
+
+- **Order**: a jump that is, in the dub, before the end of the one it follows would play part of the dub twice. At least one window matched the wrong scene. Only what the spans of both cannot explain counts. It takes no time.
+- **Sweep**: when a jump is 10 s or more (a scene, not a longer pause), each stretch between jumps is probed every 20 s at the delay the jumps give it, as with a constant delay. Stretches that do not match are listed. Episodes whose jumps are only longer pauses skip this.
+
+With jumps in the wrong order, or more than 5% of what was probed not matching, the jumps are still listed but marked as not to be applied, and there is no plan for delay-sync. The limit is not the number of scenes: with 2 to 12 scenes of 8 to 120 s taken out of real dubs in sync, the jumps left at most 3% of the dub out of place, usually a few seconds. In the pair above, 35 of about 55 changes were found: some 10% of the dub would have been out of place, and 8% of what was probed did not match.
 
 ### Edge windows that measured nothing
 

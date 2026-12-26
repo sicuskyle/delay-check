@@ -16,8 +16,8 @@ from delay_check.drift import (
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
-    _Files, edge_matches, leftover_sound, locate_steps, silent_dub_sound,
-    sweep_content, uncovered_sound,
+    SCENE_JUMP_MS, _Files, edge_matches, jumps_out_of_order, leftover_sound,
+    locate_steps, silent_dub_sound, sweep_between_jumps, sweep_content, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -41,6 +41,11 @@ MIN_RELIABLE_WINDOWS = 3
 
 # A constant delay has to be seen in at least this fraction of the windows.
 MIN_CONSTANT_COVERAGE = 0.5
+
+# When more than this fraction of the reference still does not match with
+# every jump fixed, the jumps are not to be applied (see _check_jumps). Two
+# cuts of a film left 8%; real dubs with 4 to 12 scenes taken out, 0 to 2%.
+MAX_UNEXPLAINED = 0.05
 
 # A single window may leave an otherwise constant delay by up to this much
 # (when the windows on both sides agree) without changing the verdict; it is
@@ -84,8 +89,13 @@ class AnalysisResult:
     isolated_windows: list[dict] = field(default_factory=list)
     # With a constant verdict, stretches whose content the dub does not have
     # at that delay (a replaced scene, other credits), as {"start_sec",
-    # "end_sec"} in the reference; see localization.sweep_content.
+    # "end_sec"} in the reference; see localization.sweep_content. With a
+    # progressive one that jumps by whole scenes, those that do not match
+    # with every jump fixed; see localization.sweep_between_jumps.
     differing: list[dict] = field(default_factory=list)
+    # With a progressive verdict, why the jumps found should not be applied
+    # as they are; None when nothing speaks against them.
+    jumps_doubt: str | None = None
     # With a constant verdict, stretches the dub does have but shifted by
     # "off_ms" from that delay, coming back to it afterwards; same shape
     # plus "off_ms" (positive: the dub plays early there).
@@ -509,6 +519,40 @@ async def _check_differing(ref_sample, dub_sample, result: AnalysisResult, shoul
     ]
 
 
+async def _check_jumps(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
+    """Whether the jumps of a progressive delay explain the whole file:
+    fills result.differing and result.jumps_doubt.
+
+    Between two cuts of a film there can be more changes than windows, and
+    those with no window between them come out as one jump in the wrong
+    place. Probing the file for them is only worth its time when a jump is
+    as long as a scene; jumps that contradict each other cost nothing to see.
+    """
+    if result.verdict is not Verdict.PROGRESSIVE:
+        return
+    steps = result.progressive["steps"]
+    if any("dub_sec" not in step for step in steps):
+        return
+    if jumps_out_of_order(steps):
+        result.jumps_doubt = "two of the jumps contradict each other, so at least one is wrong"
+    if max(abs(step["jump_ms"]) for step in steps) < SCENE_JUMP_MS:
+        return
+
+    files = _Files(ref_sample, dub_sample)
+    noted = [(edge["start_sec"], edge["end_sec"]) for edge in result.unmatched_edges]
+    stretches, probed_sec = await sweep_between_jumps(files, result.progressive, should_stop)
+    result.differing = [
+        {"start_sec": start, "end_sec": end} for start, end in stretches
+        if not any(start < noted_end and noted_start < end for noted_start, noted_end in noted)
+    ]
+    differing_sec = sum(s["end_sec"] - s["start_sec"] for s in result.differing)
+    if result.jumps_doubt is None and differing_sec > MAX_UNEXPLAINED * probed_sec:
+        result.jumps_doubt = (
+            f"{differing_sec / probed_sec:.0%} of the reference still does not match with "
+            "the jumps fixed, so some are missing or wrong"
+        )
+
+
 async def measure(
     ref_sample: Path,
     dub_sample: Path,
@@ -538,8 +582,8 @@ async def run(
 ) -> AnalysisResult:
     """measure(), evaluate(), and for a progressive delay, where each jump
     happens (see localization.locate_steps), on already extracted samples.
-    Then the intro, the ending and, for a constant delay, the whole file are
-    checked for content that differs.
+    Then the intro, the ending and, for a constant delay or one that jumps
+    by whole scenes, the whole file are checked for content that differs.
     """
     segments, speed = await measure(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
@@ -565,6 +609,7 @@ async def run(
     try:
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
+        await _check_jumps(ref_sample, dub_sample, result, should_stop)
         _check_uncovered(ref_sample, dub_sample, result)
         await _drop_explained_edges(ref_sample, dub_sample, result)
     except AudioProcessingError as e:
