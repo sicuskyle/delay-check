@@ -444,6 +444,53 @@ class TestRun:
         result = await api.run("ref.wav", "dub.wav")
         assert result.uncovered == [{"edge": "start", "start_sec": 0.0, "end_sec": 0.12}]
 
+    async def _run_with_a_recap(self, monkeypatch, recap_sec, matches, uncovered=True):
+        """A first window that measured nothing, `recap_sec` of sound only the
+        reference has, and whether the 20 s after it match."""
+        segments = [dict(s, Delay=recap_sec * 1000) for s in self._STEPPED]
+        segments[0] = dict(segments[0], Delay=-43157, Score=12.0)
+        self._patch(monkeypatch, segments, None)
+        probed = []
+
+        async def probe(files, edge, delay_ms):
+            if edge == "start":
+                probed.append(delay_ms)
+                return matches, (float(recap_sec), recap_sec + 20.0)
+            return True, (7130.0, 7150.0)
+
+        monkeypatch.setattr(api, "edge_matches", probe)
+        if uncovered:
+            monkeypatch.setattr(api, "uncovered_sound", lambda files, start, end: [
+                {"edge": "start", "start_sec": 1.7, "end_sec": float(recap_sec)}
+            ])
+        return await api.run("ref.wav", "dub.wav"), probed
+
+    @pytest.mark.asyncio
+    async def test_a_recap_the_dub_lacks_is_not_an_intro_that_differs(self, monkeypatch):
+        result, probed = await self._run_with_a_recap(monkeypatch, 52, matches=True)
+        assert probed == [52000]
+        assert result.unmatched_edges == []
+        assert [stretch["edge"] for stretch in result.uncovered] == ["start"]
+
+    @pytest.mark.asyncio
+    async def test_an_intro_that_differs_after_the_recap_is_still_noted(self, monkeypatch):
+        result, _ = await self._run_with_a_recap(monkeypatch, 52, matches=False)
+        assert [edge["edge"] for edge in result.unmatched_edges] == ["start"]
+
+    @pytest.mark.asyncio
+    async def test_a_short_logo_does_not_explain_the_whole_window(self, monkeypatch):
+        # 5 s of logo, and only 20 of the 55 s left are known to match.
+        result, _ = await self._run_with_a_recap(monkeypatch, 5, matches=True)
+        assert [edge["edge"] for edge in result.unmatched_edges] == ["start"]
+
+    @pytest.mark.asyncio
+    async def test_an_intro_that_differs_is_noted_without_a_recap(self, monkeypatch):
+        result, probed = await self._run_with_a_recap(
+            monkeypatch, 52, matches=True, uncovered=False
+        )
+        assert [edge["edge"] for edge in result.unmatched_edges] == ["start"]
+        assert probed == []
+
     @pytest.mark.asyncio
     async def test_sound_left_over_in_the_dub_is_noted(self, monkeypatch):
         constant = [dict(s, Delay=-5000) for s in self._STEPPED]

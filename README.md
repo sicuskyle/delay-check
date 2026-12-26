@@ -205,6 +205,8 @@ When the reference has extra content at the start (a logo, an intro the dub lack
  the dub is silent there. If it is a logo or an intro, add it to the dub by hand.
 ```
 
+A recap ("previously on...") only the reference has gets this note alone, not the one about an intro that does not match.
+
 What only the dub has is cut by the correction. But when the reference opens with a moment of silence, the end of what only the dub has can still play over it: the sync is right, the start is not clean. The tool points that out, in the dub as it is and where it lands once corrected:
 
 ```

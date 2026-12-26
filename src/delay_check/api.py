@@ -446,6 +446,35 @@ def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
     result.silent_dub = silent_dub_sound(files, start_delay, end_delay, first_jump, last_jump)
 
 
+async def _drop_explained_edges(ref_sample, dub_sample, result: AnalysisResult) -> None:
+    """Leaves out of result.unmatched_edges an intro or ending the dub just
+    does not have. Its window measured nothing because the dub is not there
+    for most of it, which result.uncovered already tells; "does not match"
+    would suggest the dub has a different one.
+
+    Only when the content does match right where the dub starts (or ends),
+    as far as that window reaches: a logo the dub lacks followed by an intro
+    that differs still gets both notes.
+    """
+    lacking = {stretch["edge"] for stretch in result.uncovered}
+    delays = _applied_delays(result)
+    if delays is None or not any(edge["edge"] in lacking for edge in result.unmatched_edges):
+        return
+    start_delay, end_delay, ratio = delays
+    files = _Files(ref_sample, dub_sample, ratio)
+    kept = []
+    for edge in result.unmatched_edges:
+        name = edge["edge"]
+        if name in lacking:
+            delay = start_delay if name == "start" else end_delay
+            matches, (start, end) = await edge_matches(files, name, delay)
+            reached = end >= edge["end_sec"] if name == "start" else start <= edge["start_sec"]
+            if matches and reached:
+                continue
+        kept.append(edge)
+    result.unmatched_edges = kept
+
+
 # Messages for each stage after the windows (see on_stage in analyze()).
 STAGE_SPEED = "Checking for a frame-rate conversion..."
 STAGE_JUMPS = "Locating the jumps..."
@@ -537,6 +566,7 @@ async def run(
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
         _check_uncovered(ref_sample, dub_sample, result)
+        await _drop_explained_edges(ref_sample, dub_sample, result)
     except AudioProcessingError as e:
         logging.error(f"Could not check the intro, the ending or the content: {e}")
     try:
