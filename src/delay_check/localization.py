@@ -87,6 +87,15 @@ SPAN_MARGIN_SEC = 0.05
 SPLIT_MIN_PROBES = 2
 SPLIT_AGREE_MS = 25
 
+# The opposite: two jumps that are one, because the window they meet at
+# measured off (see _without_off_window). Dialogue put a window up to about
+# 320 ms off on a real pair, so one of the two is at most this big (ms).
+# The window and what is around it are probed at these places from its
+# middle (s), and OFF_WINDOW_MIN_PROBES of them have to tell it was off.
+OFF_WINDOW_MAX_MS = 350
+OFF_WINDOW_PROBES_SEC = tuple(range(-60, 61, 10))
+OFF_WINDOW_MIN_PROBES = 2
+
 # Sweep for content that differs (see sweep_content): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
 # its peak has to land to count as other content, and how many such probes
@@ -925,19 +934,94 @@ async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
     ]
 
 
+async def _without_off_window(files: _Files, first: dict, second: dict, should_stop=None):
+    """One jump for two that meet at a window which measured wrong, or None
+    when that window's delay holds.
+
+    Over dialogue a window can settle a little off the delay. Between two
+    windows that agree it is told apart (see api._small_isolated), but next
+    to a real jump nothing contradicts it, and the jump comes out as two
+    whose sizes add up to it. The order tells: with two jumps, the delay
+    after them only shows once the window's own is over, and the delay
+    before them is gone by then. So the window was off when, of the two, the
+    one it is close to shows on the wrong side of where the window's own
+    delay does.
+    """
+    before, own, after = (
+        first["before_delay_ms"], first["after_delay_ms"], second["after_delay_ms"],
+    )
+    if min(abs(first["jump_ms"]), abs(second["jump_ms"])) > OFF_WINDOW_MAX_MS:
+        return None
+    middle = first["after_time_sec"]
+    centers = [middle + offset for offset in OFF_WINDOW_PROBES_SEC]
+    low, high = min(before, own, after), max(before, own, after)
+    measured = await run_in_threads(
+        lambda center: _measure(files, center, low, high), centers, should_stop
+    )
+    threshold = get_config().confidence_threshold
+
+    def at(delay_ms):
+        return [
+            center for center, (delay, score) in zip(centers, measured)
+            if score >= threshold and abs(delay - delay_ms) <= SPLIT_AGREE_MS
+        ]
+
+    at_before, at_own, at_after = at(before), at(own) or [middle], at(after)
+    early = [center for center in at_after if center < at_own[0]]
+    late = [center for center in at_before if center > at_own[-1]]
+    was_off = (
+        abs(second["jump_ms"]) <= OFF_WINDOW_MAX_MS and len(early) >= OFF_WINDOW_MIN_PROBES
+        or abs(first["jump_ms"]) <= OFF_WINDOW_MAX_MS and len(late) >= OFF_WINDOW_MIN_PROBES
+    )
+    if not was_off:
+        return None
+    joined = {
+        **first, "after_time_sec": second["after_time_sec"], "after_delay_ms": after,
+        "jump_ms": after - before,
+    }
+    # What the probes measured also narrows down where the jump is.
+    if not (at_before and at_after) or at_before[-1] < at_after[0]:
+        if at_before:
+            joined["before_time_sec"] = at_before[-1]
+        if at_after:
+            joined["after_time_sec"] = at_after[0]
+    return joined
+
+
+async def _join_split_jumps(files: _Files, steps: list[dict], should_stop=None) -> list[dict]:
+    """The steps, with each two that meet at a window that was off made one
+    (see _without_off_window)."""
+    joined = steps[:1]
+    for step in steps[1:]:
+        last = joined[-1]
+        one = None
+        if last["after_time_sec"] == step["before_time_sec"]:
+            one = await _without_off_window(files, last, step, should_stop)
+        if one is None:
+            joined.append(step)
+        else:
+            joined[-1] = one
+    return joined
+
+
 async def locate_steps(
     ref_sample, dub_sample, progressive: dict, should_stop=None, ratio: float = 1.0,
 ) -> list[dict]:
     """locate_step for every jump of a progressive delay, each first split
-    in case it is several (see split_step). ratio is how much faster the dub
+    in case it is several (see split_step), and two that are one joined (see
+    _join_split_jumps). ratio is how much faster the dub
     plays: a frame-rate conversion the jumps are on top of. should_stop is
     polled before each one; returning True ends with AnalysisCancelled.
     """
     files = _Files(ref_sample, dub_sample, ratio)
-    located = []
+    # Split first: the small half of a jump that a window cut in two can come
+    # merged with the next jump, and only shows once they are apart.
+    parts = []
     for step in progressive["steps"]:
-        for part in await split_step(files, step, should_stop):
-            if should_stop is not None and should_stop():
-                raise AnalysisCancelled("Analysis cancelled")
-            located.append(await locate_step(ref_sample, dub_sample, part, files))
+        parts += await split_step(files, step, should_stop)
+    located = []
+    for part in await _join_split_jumps(files, parts, should_stop):
+        if should_stop is not None and should_stop():
+            raise AnalysisCancelled("Analysis cancelled")
+        located.append(await locate_step(ref_sample, dub_sample, part, files))
     return located

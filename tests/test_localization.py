@@ -4,7 +4,7 @@ import soundfile as sf
 
 from delay_check import localization
 from delay_check.localization import (
-    _Files, _read, _with_silence, edge_matches, locate_step,
+    _Files, _join_split_jumps, _read, _with_silence, edge_matches, locate_step,
     leftover_sound, locate_steps, silent_dub_sound, split_step, sweep_content, switch_scores,
     switch_span, uncovered_sound, uninformative_span,
 )
@@ -684,3 +684,123 @@ class TestSplitStep:
         assert len(located) == 2
         assert located[0]["span_ref_sec"][0] - 0.1 <= 80 <= located[0]["span_ref_sec"][1] + 0.1
         assert located[1]["span_ref_sec"][0] - 0.1 <= 162 <= located[1]["span_ref_sec"][1] + 0.1
+
+
+class TestJoinSplitJumps:
+    """Windows at 100, 200 and 400 s; the middle one measured something else
+    than both, so the steps meet at it."""
+
+    @staticmethod
+    def _steps(before, own, after):
+        def step(start, end, a, b):
+            return {
+                "before_time_sec": start, "after_time_sec": end,
+                "before_delay_ms": a, "after_delay_ms": b, "jump_ms": b - a,
+            }
+        return [step(100.0, 200.0, before, own), step(200.0, 400.0, own, after)]
+
+    @staticmethod
+    def _probes(monkeypatch, delay_at, score_at=lambda center: 50.0):
+        centers = []
+
+        def measure(files, center, low_ms, high_ms):
+            centers.append(center)
+            return delay_at(center), score_at(center)
+
+        monkeypatch.setattr(localization, "_measure", measure)
+        return centers
+
+    @pytest.mark.asyncio
+    async def test_a_window_off_over_dialogue_after_the_jump(self, monkeypatch):
+        # One jump of 1377 at 155 s; dialogue reads 187 ms less at 200-210 s.
+        self._probes(
+            monkeypatch,
+            lambda t: 0 if t < 155 else 1190 if 200 <= t <= 210 else 1377,
+        )
+        joined = await _join_split_jumps(None, self._steps(0, 1190, 1377))
+
+        assert len(joined) == 1
+        assert joined[0]["jump_ms"] == 1377
+        assert (joined[0]["before_delay_ms"], joined[0]["after_delay_ms"]) == (0, 1377)
+        # The probes also bring the ends closer to the jump.
+        assert (joined[0]["before_time_sec"], joined[0]["after_time_sec"]) == (150.0, 160.0)
+
+    @pytest.mark.asyncio
+    async def test_a_window_off_over_dialogue_before_the_jump(self, monkeypatch):
+        self._probes(
+            monkeypatch,
+            lambda t: 1377 if t > 245 else -187 if 190 <= t <= 200 else 0,
+        )
+        joined = await _join_split_jumps(None, self._steps(0, -187, 1377))
+
+        assert [step["jump_ms"] for step in joined] == [1377]
+        assert (joined[0]["before_time_sec"], joined[0]["after_time_sec"]) == (240.0, 250.0)
+
+    @pytest.mark.asyncio
+    async def test_two_real_jumps_are_kept(self, monkeypatch):
+        # The same delays, but each one after the other.
+        self._probes(monkeypatch, lambda t: 0 if t < 165 else 1190 if t < 225 else 1377)
+        steps = self._steps(0, 1190, 1377)
+
+        assert await _join_split_jumps(None, steps) == steps
+
+    @pytest.mark.asyncio
+    async def test_kept_when_nothing_else_measures(self, monkeypatch):
+        # Dialogue all around: no sign that the window was off.
+        self._probes(monkeypatch, lambda t: 1377, score_at=lambda center: 12.0)
+        steps = self._steps(0, 1190, 1377)
+
+        assert await _join_split_jumps(None, steps) == steps
+
+    @pytest.mark.asyncio
+    async def test_one_probe_is_not_enough(self, monkeypatch):
+        self._probes(monkeypatch, lambda t: 1377 if t in (170, 260) else 1190)
+        steps = self._steps(0, 1190, 1377)
+
+        assert await _join_split_jumps(None, steps) == steps
+
+    @pytest.mark.asyncio
+    async def test_two_large_jumps_are_not_even_probed(self, monkeypatch):
+        centers = self._probes(monkeypatch, lambda t: 0)
+        steps = self._steps(0, 2000, 4000)
+
+        assert await _join_split_jumps(None, steps) == steps
+        assert centers == []
+
+    @pytest.mark.asyncio
+    async def test_a_delay_that_two_windows_hold_is_not_probed(self, monkeypatch):
+        centers = self._probes(monkeypatch, lambda t: 0)
+        steps = self._steps(0, 1190, 1377)
+        steps[1]["before_time_sec"] = 300.0
+
+        assert await _join_split_jumps(None, steps) == steps
+        assert centers == []
+
+    @pytest.mark.asyncio
+    async def test_the_small_half_can_come_merged_with_the_next_jump(self, monkeypatch):
+        # The windows say 1190 and then 1567: the 187 left of the first jump
+        # and the next one, of 1380, which split_step tells apart.
+        self._probes(
+            monkeypatch,
+            lambda t: 0 if t < 155 else 1190 if 200 <= t <= 210 else 1377,
+        )
+        first, second = self._steps(0, 1190, 2757)
+
+        async def split(files, step, should_stop=None):
+            if step is first:
+                return [step]
+            small = {**step, "after_time_sec": 300.0, "after_delay_ms": 1377, "jump_ms": 187}
+            return [small, {
+                **step, "before_time_sec": 340.0, "before_delay_ms": 1377, "jump_ms": 1380,
+            }]
+
+        async def locate(ref, dub, step, files):
+            return step
+
+        monkeypatch.setattr(localization, "_Files", lambda ref, dub, ratio: None)
+        monkeypatch.setattr(localization, "split_step", split)
+        monkeypatch.setattr(localization, "locate_step", locate)
+
+        located = await locate_steps("ref", "dub", {"steps": [first, second]})
+
+        assert [step["jump_ms"] for step in located] == [1377, 1380]
