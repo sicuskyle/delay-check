@@ -24,7 +24,10 @@ def _largest_agreement_cluster(delays: list[int], tolerance: int) -> list[int]:
 def mark_reliable(segment_results: list[dict], threshold: float, tolerance: int) -> list[bool]:
     """Which windows measured something real: either their own correlation
     clears the threshold, or another window independently landed on the same
-    delay (unrelated audio puts each window's peak somewhere random).
+    delay (unrelated audio puts each window's peak somewhere random). A score
+    from a window that hardly overlapped the dub there ("Partial", see
+    windowing.segment_delays) does not count on its own: over a few seconds
+    it can clear the threshold by chance.
 
     The other windows are no evidence of anything: their delay is whatever
     the correlation happened to peak on. They are left out of every pattern
@@ -33,7 +36,7 @@ def mark_reliable(segment_results: list[dict], threshold: float, tolerance: int)
     """
     delays = [s["Delay"] for s in segment_results]
     return [
-        s["Score"] >= threshold
+        (s["Score"] >= threshold and not s.get("Partial"))
         or any(abs(s["Delay"] - other) <= tolerance for j, other in enumerate(delays) if j != i)
         for i, s in enumerate(segment_results)
     ]

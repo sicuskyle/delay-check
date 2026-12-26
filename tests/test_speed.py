@@ -121,3 +121,14 @@ class TestMarkReliable:
         # Two different series: two windows 55 ms apart by chance.
         segments = [{"Delay": 47901, "Score": 12.5}, {"Delay": 47846, "Score": 6.09}]
         assert mark_reliable(segments, threshold=20, tolerance=25) == [False, False]
+
+    def test_little_overlap_is_no_evidence_on_its_own(self):
+        # Observed: 20.46 over 13 s, where the dub is silent under a recap.
+        segments = [{"Delay": -47022, "Score": 20.46, "Partial": True}, {"Delay": 3, "Score": 74.0}]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [False, True]
+
+    def test_little_overlap_counts_when_another_window_agrees(self):
+        segments = [
+            {"Delay": 45000, "Score": 58.0, "Partial": True}, {"Delay": 45001, "Score": 9.0},
+        ]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [True, True]

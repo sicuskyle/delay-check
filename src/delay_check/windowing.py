@@ -102,7 +102,9 @@ WIDE_SEARCH_MIN_OVERLAP = 0.9
 # measured on little sound: music that repeats seconds away can match there
 # while the right place overlaps too little to be seen at all. Unless it is
 # within PARTIAL_TREND_MS of the trend, the window is measured again with
-# the whole of it overlapping.
+# the whole of it overlapping. If nothing correlates then, what it measured
+# is marked "Partial": no guide for the next windows, and no evidence unless
+# another window measures the same (see confidence.mark_reliable).
 PARTIAL_OVERLAP_FRACTION = 0.5
 PARTIAL_TREND_MS = 1000
 
@@ -241,9 +243,12 @@ async def segment_delays(
 
             delay_ms, corr_score, ref_start, lag_ms = await measure(speed_delay_ms(seg_st_time))
 
+            def is_partial(lag_ms: float) -> bool:
+                return abs(lag_ms) > max_sec * 1000 * (1 - PARTIAL_OVERLAP_FRACTION)
+
             retried = False
             reason = None
-            partial = abs(lag_ms) > max_sec * 1000 * (1 - PARTIAL_OVERLAP_FRACTION)
+            partial = is_partial(lag_ms)
             if anchors:
                 middle = ref_start + max_sec / 2
                 expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
@@ -277,6 +282,15 @@ async def segment_delays(
                     )
                     if settled or tracked[1] > corr_score:
                         delay_ms, corr_score, ref_start = tracked[:3]
+                        partial = not settled and is_partial(tracked[3])
+                if not settled and partial and corr_score >= confidence_threshold:
+                    # Where it says it is: the whole window correlates there,
+                    # or close to it, unless it was a coincidence.
+                    echo(f"    -- {delay_ms} ms on little overlap: reading the whole window there")
+                    whole = await measure(delay_ms)
+                    if whole[1] >= confidence_threshold and not is_partial(whole[3]):
+                        delay_ms, corr_score, ref_start = whole[:3]
+                        settled, partial = True, False
                 if not settled:
                     echo(f"    -- searching {WIDE_SEARCH_SEC} s to each side")
                     wide = await measure_wide(predicted_ms)
@@ -286,10 +300,11 @@ async def segment_delays(
                     # a wide read that correlates is enough.
                     if wide[1] > corr_score or (partial and wide[1] >= confidence_threshold):
                         delay_ms, corr_score, ref_start = wide
+                        partial = False
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
-            if corr_score >= confidence_threshold:
+            if corr_score >= confidence_threshold and not partial:
                 # Anchors hold the delay left over after the speed difference,
                 # at the window's middle, where it was measured.
                 middle = ref_start + max_sec / 2
@@ -305,6 +320,7 @@ async def segment_delays(
                 "Delay": delay_ms,
                 "Score": corr_score,
                 "Retried": retried,
+                "Partial": partial,
             })
 
             # The windows cover the shorter file's length. When the dub lacks

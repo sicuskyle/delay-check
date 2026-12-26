@@ -327,17 +327,48 @@ class TestLargeStartDelay:
         # Repeated music scored 45 over 3 s of overlap; the right place, 30
         # over the whole window, is the one to keep.
         scripted = self._patch(monkeypatch, [
-            (-7000, 45.0), (-9000, 30.0), (-9000, 80.0), (-9000, 80.0),
+            (-7000, 45.0), (0, 5.0), (-9000, 30.0), (-9000, 80.0), (-9000, 80.0),
         ])
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
-        assert scripted.margins == [0.0, windowing.WIDE_SEARCH_SEC, 0.0, 0.0]
+        assert scripted.margins == [0.0, 0.0, windowing.WIDE_SEARCH_SEC, 0.0, 0.0]
         assert (results[0]["Delay"], results[0]["Score"]) == (-9000, 30.0)
+        assert not results[0]["Partial"]
+
+    @pytest.mark.asyncio
+    async def test_little_overlap_is_confirmed_by_the_whole_window(self, monkeypatch):
+        # Read where it says it is, the whole window correlates: no wide search.
+        scripted = self._patch(monkeypatch, [
+            (-7000, 45.0), (-20, 60.0), (-7000, 80.0), (-7000, 80.0),
+        ])
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+        assert scripted.margins == [0.0] * 4
+        assert scripted.calls[1] == (0.0, 7.0)
+        assert (results[0]["Delay"], results[0]["Score"]) == (-7020, 60.0)
+        assert not results[0]["Partial"]
+
+    @pytest.mark.asyncio
+    async def test_unconfirmed_little_overlap_does_not_guide_the_next_windows(self, monkeypatch):
+        # A dub that is silent under a recap: the first window matched by
+        # chance over a few seconds, and every other one was then misread.
+        scripted = self._patch(monkeypatch, [
+            (-7000, 21.0), (7000, 23.0), (-8000, 7.0),
+            (3, 80.0), (5, 80.0),
+        ])
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+        assert len(scripted.calls) == 5
+        assert [s["Partial"] for s in results] == [True, False, False]
+        assert [s["Delay"] for s in results[1:]] == [3, 5]
 
     @pytest.mark.asyncio
     async def test_little_overlap_keeps_the_read_when_wide_does_not_correlate(self, monkeypatch):
-        self._patch(monkeypatch, [(-7000, 45.0), (-9000, 10.0), (-7000, 80.0), (-7000, 80.0)])
+        self._patch(monkeypatch, [
+            (-7000, 45.0), (0, 5.0), (-9000, 10.0),
+            (-7000, 80.0), (0, 80.0),
+            (-7000, 80.0),
+        ])
         results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
         assert results[0]["Delay"] == -7000
+        assert [s["Partial"] for s in results] == [True, False, False]
 
     @pytest.mark.asyncio
     async def test_little_overlap_away_from_the_trend_is_read_on_it(self, monkeypatch):
@@ -356,7 +387,7 @@ class TestLargeStartDelay:
         # 100 s of dub that start 8 s into the reference end at 108 s.
         self._patch(
             monkeypatch,
-            [(8000, 80.0)] * 4 + [(0, 80.0)],  # the first window is also searched wide
+            [(8000, 80.0), (0, 80.0), (8000, 80.0), (8000, 80.0), (0, 80.0)],
             lengths=(110_000, 100_000),
         )
         progress = []
