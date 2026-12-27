@@ -16,8 +16,9 @@ own audio:
 """
 from pathlib import Path
 
-from delay_check.api import AnalysisResult
+from delay_check.api import AnalysisResult, Verdict
 from delay_check.fileinfo import FileInfo
+from delay_check.localization import SCENE_JUMP_MS
 from delay_check.utils import ms_to_timestamp, sec_to_ms
 
 
@@ -59,6 +60,25 @@ def describe_patches(result: AnalysisResult) -> str | None:
         are = "is a scene" if len(patches) == 1 else "are scenes"
         which = f"{len(patches)} of the {total} jumps ({numbers}) {are}"
     return f"{which} the dub lacks and the reference has with sound, {_ts(seconds)} in all"
+
+
+def describe_versions(result: AnalysisResult) -> str | None:
+    """What makes the two files different versions of the same thing (an
+    extended cut against a theatrical one), or None when all that moves the
+    delay is pauses: the scenes the dub lacks, or what it has and the
+    reference does not, when some of it is as long as a scene."""
+    if result.verdict is not Verdict.PROGRESSIVE:
+        return None
+    parts = []
+    patches = list_patches(result)
+    if patches:
+        seconds = sum(patch["to_sec"] - patch["from_sec"] for patch in patches)
+        scenes = "a scene" if len(patches) == 1 else f"{len(patches)} scenes"
+        parts.append(f"lacks {scenes} the reference has ({_ts(seconds)} in all)")
+    cuts = [-step["jump_ms"] for step in result.progressive["steps"] if step["jump_ms"] < 0]
+    if cuts and max(cuts) >= SCENE_JUMP_MS:
+        parts.append(f"has {_ts(sum(cuts) / 1000)} the reference lacks")
+    return f"The dub {' and '.join(parts)}." if parts else None
 
 
 def label_files(result: AnalysisResult) -> tuple[str, str]:

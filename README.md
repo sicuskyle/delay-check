@@ -76,6 +76,9 @@ delay-check original.wav dubbed.wav
 # Compare two videos (you are asked to pick the audio track if there are several)
 delay-check original.mkv dubbed.mkv
 
+# Also list every window analyzed
+delay-check original.mkv dubbed.mkv --details
+
 # Also write a plan for delay-sync: dubbed.json, next to the dub
 delay-check original.dts dubbed.eac3 --plan
 delay-check original.dts dubbed.eac3 --plan plans/episode.json
@@ -84,6 +87,8 @@ delay-check original.dts dubbed.eac3 --plan plans/episode.json
 delay-check extended.dts theatrical.dub.ac3 --patches
 delay-check extended.dts theatrical.dub.ac3 --patches labels/
 ```
+
+While it works, one line shows the step it is on, and goes when the result is ready. `--details` also lists every window, with its delay and its score.
 
 See [Plan for delay-sync](#plan-for-delay-sync) and [Scenes only the reference has](#scenes-only-the-reference-has) for what they hold.
 
@@ -147,42 +152,46 @@ With a constant delay the result also gives a **confidence** percentage: how clo
 When the dub plays at a different speed, the tool reports it instead of a delay:
 
 ```
-### Timebase drift Detected ###
- ### Dubbed is 4.271% (42709 ppm) FASTER than reference
- ### Matches a frame-rate conversion: 23.976 -> 25 fps
- ### Delay slope: +40.960 ms per second
- ### Recommendation: apply tempo correction, not a fixed offset
- ### Suggested: ffmpeg -i dubbed -af "atempo=0.959040" output
- ### Then apply a delay of -19 ms
+THE DUB PLAYS AT ANOTHER SPEED
+------------------------------
+ The dub is 4.271% (42709 ppm) FASTER than the reference: 23.976 -> 25 fps. The
+ delay moves +40.960 ms per second, so no single one corrects it.
+
+ 1. Correct the speed: ffmpeg -i dubbed -af "atempo=0.959040" output
+ 2. Then apply a delay of -19 ms
 ```
 
 - **Faster or slower**: a delay that grows over time means the dubbed content comes earlier and earlier, so the dub is **faster**; one that falls means it is **slower**.
 - **Units**: `%` of speed difference and `ppm` (parts per million; 1% = 10,000 ppm).
 - **Conversion**: named when the speed is within 0.03% of 23.976 -> 25, 25 -> 23.976, 24 -> 25, 25 -> 24, 23.976 -> 24 or 24 -> 23.976 fps.
 - **Fix**: a single delay cannot correct this. Slow down or speed up the dub with the suggested `atempo`, then apply the delay given after it.
-- **Edits on top of the conversion**: when the dub was also edited, the jumps follow, sized for the corrected dub. Where each one is in the untouched dub follows in brackets:
-
-```
- ### Then apply a delay of -17 ms
- ### After the tempo correction and that delay, the delay still jumps
- ### (sizes are for the corrected dub; times in the reference):
-    #1: cut 1041 ms at 00:26:04.020, anywhere from 00:26:03.169 to 00:26:04.558 (original dub: 00:24:59.977, from 00:24:59.161 to 00:25:00.493)
-```
+- **Edits on top of the conversion**: when the dub was also edited, a third step lists the jumps, in the same table as for a [progressive delay](#progressive-delay). Their sizes are for the corrected dub; where each one is in the dub is in the untouched file.
 
 ### Progressive delay
 
 The result gives the delay the file starts with and where to fix each jump, in order:
 
 ```
-    Start: apply a delay of 1685 ms to the whole dub first
-    #1: insert 2006 ms of silence at 00:08:35.154, anywhere from 00:08:34.953 to 00:08:36.064 (original dub: 00:08:33.470, from 00:08:33.269 to 00:08:34.380)
-    #2: insert 2000 ms of silence at 00:17:46.335, anywhere from 00:17:46.076 to 00:17:46.536 (original dub: 00:17:42.645, from 00:17:42.386 to 00:17:42.846)
+THE DELAY JUMPS
+---------------
+ It jumps at 2 points, +4006 ms in all: no fixed delay nor tempo change corrects
+ it.
+
+ First, apply a delay of 1685 ms to the whole dub. Then, in order:
+
+ # Fix         Amount  In the reference  In the dub     Can move (s)
+--------------------------------------------------------------------
+ 1 silence    2006 ms  00:08:35.154      00:08:33.470   -0.20  +0.91
+ 2 silence    2000 ms  00:17:46.335      00:17:42.645   -0.26  +0.20
 ```
 
-- **Start** is applied first, like a constant delay.
-- Each jump is given in **reference time**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands. Where it is in the untouched dub follows in brackets. If you edit the untouched dub instead, work from the last jump to the first.
-- A positive jump means the dub lacks something the reference has (insert silence there, or [the scene](#scenes-only-the-reference-has) when it is one); a negative one means the dub has extra content (cut it there).
-- Each point comes with the **span** the jump can be anywhere in. Inside a pause there is nothing to align, so any point of it fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
+- The delay of the whole dub is applied first, like a constant one.
+- **Fix**: `silence` where the dub lacks a pause, [`scene`](#scenes-only-the-reference-has) where it lacks a scene, `cut` where the dub has extra content.
+- **In the reference**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands.
+- **In the dub**: where it is in the untouched dub. If you edit that file, work from the last jump to the first.
+- **Can move**: how much earlier or later the point can be. Inside a pause there is nothing to align, so any place in that span fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
+
+When what moves the delay is scenes and not only pauses, the title says **Two different versions** (an extended cut against a theatrical one) and how much each one lacks.
 
 When a jump is as long as a scene, the parts between jumps are checked too. What still does not match is listed:
 
@@ -202,14 +211,20 @@ Two cuts of a film can have more changes than the tool can tell apart. When the 
 
 ### Scenes only the reference has
 
-Where the dub lacks a pause, silence is what goes there. Where it lacks a scene, silence would leave it mute: that part has to be taken from the reference. It counts as a scene when the reference has at least 0.5 s of sound (above -55 dBFS) in what is missing. The jump then gives that stretch instead of silence, and a note sums them up:
+Where the dub lacks a pause, silence is what goes there. Where it lacks a scene, silence would leave it mute: that part has to be taken from the reference. It counts as a scene when the reference has at least 0.5 s of sound (above -55 dBFS) in what is missing. The jump then gives that stretch instead of silence:
 
 ```
-    #1: insert 37202 ms of the reference (00:09:30.773 - 00:10:07.975) at 00:09:30.773, anywhere from 00:09:30.445 to 00:09:31.508 (original dub: 00:09:31.796, from 00:09:31.468 to 00:09:32.531)
+TWO DIFFERENT VERSIONS
+----------------------
+ The dub lacks 17 scenes the reference has (00:05:08.118 in all). The delay
+ jumps at 17 points: no fixed delay corrects it.
 
- Note: all 17 jumps are scenes the dub lacks and the reference has with sound, 00:05:08.118 in all.
- Silence would leave them mute: take each one from the reference, at the times
- given with the jump. --patches writes them as labels for Audacity.
+ First, apply a delay of -1023 ms to the whole dub. Then, in order:
+
+ # Fix         Amount  In the reference             In the dub     Can move (s)
+-------------------------------------------------------------------------------
+ 1 scene     37202 ms  00:09:30.773 - 00:10:07.975  00:09:31.796   -0.33  +0.73
+ 2 scene     23981 ms  00:11:01.216 - 00:11:25.197  00:10:25.037   -0.44  +0.15
 ```
 
 `--patches` writes two label files (File > Import > Labels in Audacity), one for each audio:

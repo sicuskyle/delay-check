@@ -1,7 +1,7 @@
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.fileinfo import FileInfo
 from delay_check.patches import (
-    describe_patches, label_files, list_patches, patch_paths, write_patches,
+    describe_patches, describe_versions, label_files, list_patches, patch_paths, write_patches,
 )
 
 _PAUSE = {
@@ -52,6 +52,33 @@ class TestDescribePatches:
 
     def test_none(self):
         assert describe_patches(_result(_PAUSE)) is None
+
+
+class TestDescribeVersions:
+    _CUT = {
+        "jump_ms": -24000.0, "ref_sec": 900.0, "dub_sec": 940.0, "action": "cut",
+        "span_ref_sec": (899.9, 900.1), "span_dub_sec": (939.9, 940.1), "patch": False,
+    }
+
+    def test_scenes_the_dub_lacks(self):
+        assert describe_versions(_result(_PAUSE, _SCENE)) == (
+            "The dub lacks a scene the reference has (00:00:37.202 in all)."
+        )
+        assert "lacks 2 scenes" in describe_versions(_result(_SCENE, _SCENE))
+
+    def test_scenes_only_the_dub_has(self):
+        assert describe_versions(_result(self._CUT, dict(_PAUSE, jump_ms=-2000.0))) == (
+            "The dub has 00:00:26.000 the reference lacks."
+        )
+
+    def test_both(self):
+        text = describe_versions(_result(_SCENE, self._CUT))
+        assert "lacks a scene the reference has" in text
+        assert text.endswith("and has 00:00:24.000 the reference lacks.")
+
+    def test_not_when_they_are_only_pauses(self):
+        assert describe_versions(_result(_PAUSE, dict(_PAUSE, jump_ms=-2000.0))) is None
+        assert describe_versions(AnalysisResult(segments=[])) is None
 
 
 class TestLabelFiles:

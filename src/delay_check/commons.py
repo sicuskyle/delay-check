@@ -1,10 +1,10 @@
 import asyncio
-import itertools
 from concurrent.futures import ThreadPoolExecutor
 import sys
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import logging
 from pathlib import Path
 
@@ -97,67 +97,21 @@ def check_tool(tool_name: str) -> str:
         raise ToolError(f"Failed to check for tool '{tool_name}': {e}")
 
 
-def print_Title(title: str, char_len: int = 0, character: str = "="):
-    if char_len == 0:
-        char_len = len(title) + int((len(title) / 2))
-    echo("\n" + character * char_len)
-    echo(f"{title.upper()}".center(char_len))
-    echo(character * char_len)
+# Everything the command line prints fits in a terminal of 80 columns.
+LINE_WIDTH = 79
 
 
-def print_subt(title: str, char_len: int = 0, character: str = "-", center=False):
-    if char_len == 0:
-        char_len = len(title) + int((len(title) / 2))
-    echo("\n" + character * char_len)
-    if center:
-        echo(f"{title.upper()}".center(char_len))
-    else:
-        echo(title)
-    echo(character * char_len)
+def say(text: str, indent: int = 1) -> None:
+    """print() for a sentence: cut into lines that fit, one space in."""
+    blank = " " * indent
+    echo(textwrap.fill(
+        text, LINE_WIDTH, initial_indent=blank, subsequent_indent=blank,
+        break_long_words=False, break_on_hyphens=False,
+    ))
 
 
-async def load_spinner(sync_func, *args, message: str = "", **kwargs):
-    if not console_enabled():
-        return await asyncio.to_thread(sync_func, *args, **kwargs)
-
-    done = asyncio.Event()
-
-    async def spinner():
-        try:
-            for c in itertools.cycle("|/-\\"):
-                if done.is_set():
-                    break
-
-                if message != "":
-                    sys.stdout.write(f"\r{message}... {c} ")
-                else:
-                    sys.stdout.write(f"\r{c} ")
-                sys.stdout.flush()
-                await asyncio.sleep(0.1)
-
-            if message != "":
-                sys.stdout.write("\r" + " " * (len(message) + 10) + "\r")
-                sys.stdout.write(f"\r{message}...\n")
-            else:
-                sys.stdout.write("\r")
-            sys.stdout.flush()
-        except Exception as e:
-            logging.debug(f"Spinner error: {e}")
-
-    spinner_task = asyncio.create_task(spinner())
-
-    try:
-        result = await asyncio.to_thread(sync_func, *args, **kwargs)
-        return result
-    except Exception as e:
-        logging.error(f"Error in spinner task: {e}")
-        raise
-    finally:
-        done.set()
-        try:
-            await spinner_task
-        except asyncio.CancelledError:
-            pass
+def heading(title: str) -> None:
+    echo(f"\n{title.upper()}\n{'-' * len(title)}")
 
 
 # How often a running command checks should_stop.

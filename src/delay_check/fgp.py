@@ -1,8 +1,9 @@
+import asyncio
+
 import numpy as np
 import librosa
 from scipy import signal
 
-from delay_check.commons import load_spinner
 from delay_check.config import get_config
 
 
@@ -87,7 +88,7 @@ async def find_offset_fgp(
     dub_stretch: float = 1.0, min_overlap_fraction: float | None = None,
 ) -> tuple:
     """offset_fgp, off the event loop's thread."""
-    return await load_spinner(
+    return await asyncio.to_thread(
         offset_fgp, reference, dubbed, sr, n_fft, verbose, dub_stretch, min_overlap_fraction
     )
 

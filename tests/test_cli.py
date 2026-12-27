@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,13 +38,16 @@ _SEGMENTS = [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
 
 
 def _patch_pipeline(
-    monkeypatch, verdict=Verdict.CONSTANT, plan=None, patches=None, **fields,
+    monkeypatch, verdict=Verdict.CONSTANT, plan=None, patches=None, details=False,
+    segments=_SEGMENTS, **fields,
 ):
     """Patches every delay_check() collaborator except the printing under
     test: the analysis "finds" an AnalysisResult with the given verdict, so
     each outcome can be exercised without real files, ffmpeg or correlation.
     """
-    monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv", plan, patches))
+    monkeypatch.setattr(cli, "initargs", lambda: SimpleNamespace(
+        reference="ref.mkv", dubbed="dub.mkv", plan=plan, patches=patches, details=details,
+    ))
     monkeypatch.setattr(
         cli, "get_file_data",
         lambda ref, dub: (_FakeFileInfo("ref.mkv"), _FakeFileInfo("dub.mkv")),
@@ -52,11 +56,19 @@ def _patch_pipeline(
     async def fake_audio_samples(ref_info, dub_info):
         return "ref_sample.wav", "dub_sample.wav"
 
-    async def fake_run(ref_sample, dub_sample):
-        return AnalysisResult(segments=_SEGMENTS, verdict=verdict, **fields)
+    async def fake_run(ref_sample, dub_sample, on_window=None, on_stage=None):
+        return AnalysisResult(segments=segments, verdict=verdict, **fields)
 
     monkeypatch.setattr(cli, "audio_samples", fake_audio_samples)
     monkeypatch.setattr(cli, "run", fake_run)
+
+
+def _printed(capsys) -> str:
+    """What was printed, whatever lines the sentences were cut into."""
+    out = capsys.readouterr().out
+    has_paths = "Apply it with" in out or ".txt" in out
+    assert has_paths or max(map(len, out.splitlines()), default=0) < 80
+    return " ".join(out.split())
 
 
 class TestDelayCheckOutcomes:
@@ -71,9 +83,9 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result is None
-        out = capsys.readouterr().out
-        assert "TIMEBASE DRIFT DETECTED" in out.upper()
-        assert "plays at a different speed" in out
+        out = _printed(capsys)
+        assert "THE DUB PLAYS AT ANOTHER SPEED" in out
+        assert "no single one corrects it" in out
 
     @pytest.mark.asyncio
     async def test_drift_names_the_conversion_and_the_delay_after_it(self, monkeypatch, capsys):
@@ -82,7 +94,7 @@ class TestDelayCheckOutcomes:
 
         await cli.delay_check()
 
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "25 -> 23.976 fps" in out
         assert "Then apply a delay of -40 ms" in out
 
@@ -95,10 +107,11 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result is None
-        out = capsys.readouterr().out
-        assert "PROGRESSIVE DELAY DETECTED" in out.upper()
-        assert "delay jumps at specific points" in out
-        assert "Recommendation: Visually review" not in out
+        out = _printed(capsys)
+        assert "THE DELAY JUMPS" in out
+        assert "no fixed delay nor tempo change corrects it" in out
+        assert "DIFFERENT VERSIONS" not in out
+        assert "by hand" not in out
 
     @pytest.mark.asyncio
     async def test_constant_with_an_unmatched_intro_still_returns_the_delay(
@@ -113,7 +126,7 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result == -10
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "intro (00:00:00.000 - 00:01:00.000) does not match" in out
         assert "likely differs" in out
 
@@ -130,7 +143,7 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result == -10
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "00:50:00.000 - 00:51:00.000 does not match at this delay" in out
 
     @pytest.mark.asyncio
@@ -143,7 +156,7 @@ class TestDelayCheckOutcomes:
         )
 
         assert await cli.delay_check() is None
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "do not apply these jumps as they are: two of the jumps contradict" in out
         assert "different cuts" in out
         assert out.count("still does not match at:") == 1
@@ -158,7 +171,7 @@ class TestDelayCheckOutcomes:
         )
 
         assert await cli.delay_check() == -10
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "around 00:50:00.000 - 00:51:00.000 the dub plays 297 ms late" in out
         assert "check it by hand" in out
 
@@ -171,7 +184,7 @@ class TestDelayCheckOutcomes:
         )
 
         await cli.delay_check()
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "the dub plays 70 ms late" in out
         assert "probably not noticeable" in out
         assert "check it by hand" not in out
@@ -187,7 +200,7 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result == 5000
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "sound at 00:00:02.000 - 00:00:05.000, before the dub starts" in out
 
     @pytest.mark.asyncio
@@ -200,7 +213,7 @@ class TestDelayCheckOutcomes:
 
         await cli.delay_check()
 
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "Info: the reference has sound at 00:50:00.000 - 00:50:05.000" in out
         assert "does not affect the result" in out
 
@@ -217,7 +230,7 @@ class TestDelayCheckOutcomes:
 
         await cli.delay_check()
 
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "the dub has sound at 00:00:05.000 - 00:00:06.000" in out
         assert "(00:00:00.000 - 00:00:01.000 once corrected)" in out
 
@@ -259,9 +272,10 @@ class TestDelayCheckOutcomes:
 
         await cli.delay_check()
 
-        out = capsys.readouterr().out
-        assert "insert 2000 ms of the reference (00:01:30.000 - 00:01:32.000)" in out
-        assert "the jump is a scene the dub lacks" in out
+        out = _printed(capsys)
+        assert "TWO DIFFERENT VERSIONS" in out
+        assert "The dub lacks a scene the reference has (00:00:02.000 in all)" in out
+        assert "1 scene 2000 ms 00:01:30.000 - 00:01:32.000 00:01:29.000 -0.10 +0.10" in out
         written = (tmp_path / "dub_patches_reference.txt").read_text(encoding="utf-8")
         assert written.startswith("90.000000\t92.000000\tPatch 1:")
         assert (tmp_path / "dub_patches_dub.txt").exists()
@@ -299,7 +313,7 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result == 11
-        out = capsys.readouterr().out
+        out = _printed(capsys)
         assert "the window 01:16:54.080 - 01:17:54.080 measured -102 ms (-113 ms off)" in out
         assert "dialogue only" in out
 
@@ -310,9 +324,9 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result is None
-        out = capsys.readouterr().out
-        assert "No reliable delay found" in out
-        assert "Windows that correlated: 0/1" in out
+        out = _printed(capsys)
+        assert "NO RELIABLE DELAY FOUND" in out
+        assert "Only 0 of 1 windows correlated" in out
 
     @pytest.mark.asyncio
     async def test_constant_returns_the_delay(self, monkeypatch, capsys):
@@ -324,7 +338,8 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result == 5000
-        assert "(constant)" in capsys.readouterr().out
+        out = _printed(capsys)
+        assert "CONSTANT DELAY" in out and "Delay 5000 ms (5.0 s)" in out
 
     @pytest.mark.asyncio
     async def test_not_constant_returns_none_and_recommends_a_review(self, monkeypatch, capsys):
@@ -336,24 +351,41 @@ class TestDelayCheckOutcomes:
         result = await cli.delay_check()
 
         assert result is None
-        out = capsys.readouterr().out
-        assert "not constant" in out
-        assert "Recommendation: Visually review" in out
+        out = _printed(capsys)
+        assert "THE DELAY IS NOT CONSTANT" in out
+        assert "Review those parts by hand" in out
         assert "already ruled out" in out
 
     @pytest.mark.asyncio
-    async def test_out_of_sync_segments_are_listed(self, monkeypatch, capsys):
+    async def test_only_the_windows_that_leave_the_delay_are_listed(self, monkeypatch, capsys):
+        segments = [
+            {"Delay": 5000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0, "Reliable": True},
+            {"Delay": 9000, "Score": 45.5, "StartSec": 300.0, "EndSec": 360.0, "Reliable": True},
+            {"Delay": 5001, "Score": 3.2, "StartSec": 600.0, "EndSec": 660.0, "Reliable": False},
+        ]
         _patch_pipeline(
-            monkeypatch, Verdict.NOT_CONSTANT, median_delay_ms=5000,
-            correlated_delays=[5000], confidence_percent=40.0,
-            out_of_sync=[{"segment_index": 3, "delay_found": 9000, "drift_amount": 4000}],
+            monkeypatch, Verdict.NOT_CONSTANT, segments=segments, median_delay_ms=5000,
+            correlated_delays=[5000, 9000], confidence_percent=40.0,
         )
 
         await cli.delay_check()
 
-        out = capsys.readouterr().out
-        assert "#3" in out
-        assert "9000ms" in out
+        out = _printed(capsys)
+        assert "00:05:00.000 - 00:06:00.000 9000 ms +4000 ms 45.5%" in out
+        assert "00:10:00.000 - 00:11:00.000 5001 ms +1 ms 3.2% not correlated" in out
+        assert "00:00:00.000 - 00:01:00.000" not in out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("details", [False, True])
+    async def test_the_windows_are_only_listed_when_asked(self, monkeypatch, capsys, details):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, details=details, median_delay_ms=1000,
+            correlated_delays=[1000], confidence_percent=100.0,
+        )
+
+        await cli.delay_check()
+
+        assert ("00:00:00.000 - 00:01:00.000 1000 ms 50.0%" in _printed(capsys)) is details
 
 
 class TestInitargs:
@@ -396,7 +428,9 @@ class TestInitargs:
         ref.touch()
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub)])
-        assert initargs() == (str(ref), str(dub), None, None)
+        args = initargs()
+        assert (args.reference, args.dubbed) == (str(ref), str(dub))
+        assert (args.plan, args.patches, args.details) == (None, None, False)
 
     @pytest.mark.parametrize("extra, plan", [
         (["--plan"], ""), (["--plan", "out.json"], "out.json"), (["--plan=out.json"], "out.json"),
@@ -407,7 +441,8 @@ class TestInitargs:
         ref.touch()
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub), *extra])
-        assert initargs() == (str(ref), str(dub), plan, None)
+        args = initargs()
+        assert (args.dubbed, args.plan, args.patches) == (str(dub), plan, None)
 
     def test_patches_alone_or_with_a_folder(self, monkeypatch, tmp_path, capsys):
         ref = tmp_path / "ref.wav"
@@ -417,7 +452,8 @@ class TestInitargs:
         files = ["delay-check", str(ref), str(dub)]
         for extra, folder in ([], ""), ([str(tmp_path)], str(tmp_path)):
             monkeypatch.setattr("sys.argv", [*files, "--patches", *extra])
-            assert initargs() == (str(ref), str(dub), None, folder)
+            args = initargs()
+            assert (args.dubbed, args.plan, args.patches) == (str(dub), None, folder)
         monkeypatch.setattr("sys.argv", [*files, "--patches", str(tmp_path / "missing")])
         with pytest.raises(SystemExit):
             initargs()

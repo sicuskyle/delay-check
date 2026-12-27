@@ -133,7 +133,8 @@ class TestDescribe:
         )))
         assert "insert 2000 ms of the reference (00:01:30.500 - 00:01:32.500) at" in text
         assert "ms of silence" not in text
-        assert "The jump is a scene the dub lacks" in text
+        assert "The dub lacks a scene the reference has (00:00:02.000 in all)." in text
+        assert "Silence would leave those scenes mute" in text
 
     def test_window_slightly_off_is_pointed_out(self):
         summary = describe(AnalysisResult(

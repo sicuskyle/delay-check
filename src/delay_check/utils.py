@@ -204,27 +204,24 @@ def get_audio_tracks(file_info: FileInfo, track_number: int | None = None):
                     f"Audio track #{track_number} does not exist in: {file_info.name}"
                 )
             sel_track = audio_tracks[track_number - 1]
-            echo(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
             return sel_track, track_number - 1, track_number
 
         if len(audio_tracks) == 1:
-            echo(f"\n{file_info.type} Audio:\n       {format_audio_track(audio_tracks[0])}")
+            echo(f"{'':<12}{format_audio_track(audio_tracks[0])}")
             return audio_tracks[0], 0, 1
 
         valid_selection = None
         while not valid_selection:
-            echo(f"Audio tracks found in ({file_info.type}):")
             for idx, audio in enumerate(audio_tracks, start=1):
-                echo(f"      Audio Track [#{idx}]: {format_audio_track(audio)}")
+                echo(f"{'':<12}{idx:>2}. {format_audio_track(audio)}")
             try:
-                usr_track_sel = input("Select track number: ").strip()
+                usr_track_sel = input(f"{'':<12}Track to use: ").strip()
                 usr_track_sel = int(usr_track_sel)
                 if 1 <= usr_track_sel <= len(audio_tracks):
                     sel_track = audio_tracks[usr_track_sel - 1]
-                    echo(f"\n{file_info.type} Audio:\n       {format_audio_track(sel_track)}")
                     valid_selection = sel_track, usr_track_sel - 1, usr_track_sel
             except ValueError:
-                echo("\nInvalid option or Track does not exist! Please try again.")
+                pass    # asked again, like a number that is not on the list
             except EOFError:
                 if sys.stderr:
                     echo("\nProcess aborted!")
@@ -246,7 +243,7 @@ def check_file(file_path: Path, filetype: str, track_number: int | None = None) 
         file_info = FileInfo(file_path, filetype, temp_dir)
 
         logging.info(f"Analyzing {filetype.upper()} file: {file_info.name}")
-        echo(f"\nAnalyzing ({filetype.upper()} FILE): ({file_info.name})")
+        echo(f" {filetype.capitalize():<10} {file_info.name}")
 
         if not file_info.exists():
             raise FileValidationError(f"File does not exist: {file_path}")

@@ -33,6 +33,7 @@ delay-check/
 │       ├── localization.py  # Locating jumps, edge probes, content sweep
 │       ├── patches.py       # Scenes to take from the reference, as Audacity labels
 │       ├── plan.py          # The plan file delay-sync applies
+│       ├── progress.py      # The CLI's progress line
 │       ├── windowing.py     # Window analysis, tracking and wide search
 │       ├── gui/             # Optional PySide6 interface
 │       └── config.json      # Default configuration

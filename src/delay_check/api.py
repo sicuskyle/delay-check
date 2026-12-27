@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
-from delay_check.commons import echo
 from delay_check.config import get_config
 from delay_check.confidence import (
     _largest_agreement_cluster, calculate_confidence, mark_reliable
@@ -496,7 +495,6 @@ STAGE_CONTENT = "Checking the intro, the ending and the content..."
 
 
 def _stage(on_stage, text: str) -> None:
-    echo(text)
     if on_stage is not None:
         on_stage(text)
 
@@ -567,8 +565,7 @@ async def measure(
     """Checks for a frame-rate conversion, then measures the windows with it
     applied. Returns (segments, speed) for evaluate().
     """
-    if on_stage is not None:
-        on_stage(STAGE_SPEED)    # detect_speed_ratio prints its own message
+    _stage(on_stage, STAGE_SPEED)
     speed = await detect_speed_ratio(ref_sample, dub_sample, should_stop=should_stop)
     segments = await segment_delays(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,

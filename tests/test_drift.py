@@ -2,7 +2,8 @@ import pytest
 
 from delay_check.drift import (
     analyze_timebase_drift, linear_fit, detect_progressive_delay,
-    print_progressive_delay, name_conversion, drift_from_fit, KNOWN_CONVERSIONS,
+    describe_step, print_jumps, print_progressive_delay, name_conversion, drift_from_fit,
+    KNOWN_CONVERSIONS,
 )
 
 
@@ -261,35 +262,51 @@ class TestPrintProgressiveDelay:
         }
         print_progressive_delay(progressive)
         out = capsys.readouterr().out
-        assert "Start: apply a delay of 1685 ms to the whole dub first" in out
-        assert out.index("Start:") < out.index("#1:")
+        assert "First, apply a delay of 1685 ms to the whole dub." in out
+        assert out.index("First,") < out.index(" 1 silence")
 
     def test_located_positive_jump_says_where_to_insert(self, capsys):
-        print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._located()]})
-        out = capsys.readouterr().out
         # Reference time first: where it lands once the fixes before it are
         # applied; then where it is in the untouched dub.
-        assert ("#1: insert 2000 ms of silence at 00:01:30.500, "
-                "anywhere from 00:01:30.450 to ") in out
-        assert "(original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600)" in out
+        assert describe_step(self._located()) == (
+            "insert 2000 ms of silence at 00:01:30.500, anywhere from 00:01:30.450 to "
+            "00:01:30.600 (original dub: 00:01:29.500, from 00:01:29.450 to 00:01:29.600)"
+        )
+        print_jumps([self._located()])
+        out = capsys.readouterr().out
+        assert " 1 silence    2000 ms  00:01:30.500      00:01:29.500   -0.05  +0.10\n" in out
 
     def test_located_negative_jump_says_where_to_cut(self, capsys):
         step = self._located(after_delay_ms=-2000.0, jump_ms=-3000.0, action="cut")
-        print_progressive_delay({"total_jump_ms": -3000.0, "steps": [step]})
-        assert "#1: cut 3000 ms at 00:01:30.500, anywhere from" in capsys.readouterr().out
+        assert describe_step(step).startswith("cut 3000 ms at 00:01:30.500, anywhere from")
+        print_jumps([step])
+        assert " 1 cut        3000 ms  00:01:30.500" in capsys.readouterr().out
 
-    def test_a_wide_span_is_given_as_it_is(self, capsys):
-        step = self._located(ref_sec=54.0, span_ref_sec=(53.7, 61.1))
-        print_progressive_delay({"total_jump_ms": 2000.0, "steps": [step]})
+    def test_a_scene_gives_the_stretch_to_take(self, capsys):
+        print_jumps([self._located(), self._located(patch=True)])
         out = capsys.readouterr().out
-        assert "anywhere from 00:00:53.700 to 00:01:01.100" in out
+        assert " 2 scene      2000 ms  00:01:30.500 - 00:01:32.500  00:01:29.500" in out
 
-    def test_explains_both_jump_directions_and_the_order(self, capsys):
-        print_progressive_delay({"total_jump_ms": 2000.0, "steps": [self._UNLOCATED]})
+    def test_the_table_fits_in_80_columns(self, capsys):
+        # A long film, and a jump of more than 15 minutes.
+        step = self._located(
+            jump_ms=1665303.0, patch=True, ref_sec=9000.0, dub_sec=8000.0,
+            span_ref_sec=(8900.5, 9050.0), span_dub_sec=(7980.5, 8050.0),
+        )
+        print_jumps([step] * 12)
+        assert max(map(len, capsys.readouterr().out.splitlines())) < 80
+
+    def test_only_the_fixes_in_the_table_are_explained(self, capsys):
+        print_jumps([self._located()])
         out = capsys.readouterr().out
-        assert "insert silence there" in out
-        assert "cut it there" in out
-        assert "in order" in out
+        assert "Silence: insert" in out and "Scene:" not in out and "Cut:" not in out
+
+    def test_two_versions_are_called_so(self, capsys):
+        progressive = {"total_jump_ms": 2000.0, "steps": [self._located(patch=True)]}
+        print_progressive_delay(progressive, "The dub lacks a scene the reference has.")
+        out = capsys.readouterr().out
+        assert "TWO DIFFERENT VERSIONS" in out and "THE DELAY JUMPS" not in out
+        assert "The dub lacks a scene the reference has. The delay jumps at one point" in out
 
 
 class TestStartDelay:

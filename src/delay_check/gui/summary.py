@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.drift import describe_start, describe_step
 from delay_check.localization import hard_to_notice
-from delay_check.patches import describe_patches
+from delay_check.patches import describe_patches, describe_versions
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
@@ -51,8 +51,11 @@ def _drift_lines(drift: dict) -> list[str]:
     return lines
 
 
-def _progressive_lines(progressive: dict) -> list[str]:
+def _progressive_lines(progressive: dict, versions: str | None) -> list[str]:
     lines = [
+        f"{versions} The delay jumps there: fix each point individually; a fixed offset or a "
+        "tempo change will not correct this."
+        if versions else
         "Progressive delay: the delay shifts at specific points of the file "
         "(inserted or removed pauses, added or cut scenes). Fix each point "
         "individually; a fixed offset or a tempo change will not correct this.",
@@ -61,7 +64,7 @@ def _progressive_lines(progressive: dict) -> list[str]:
     # that could not be located only have their window brackets, which
     # belong to the Details window.
     if "start_delay_ms" in progressive:
-        lines.append(f"Start: {describe_start(progressive)}.")
+        lines.append(f"Start: {describe_start(progressive)} first.")
     lines += [
         f"Jump {i}: {describe_step(step)}."
         for i, step in enumerate(progressive["steps"], start=1)
@@ -125,6 +128,12 @@ def _patch_lines(result: AnalysisResult) -> list[str]:
     patches = describe_patches(result)
     if patches is None:
         return []
+    if describe_versions(result) is not None:
+        # The first line already counts them.
+        return [
+            "Silence would leave those scenes mute: take each one from the reference, at the "
+            "times given with the jump."
+        ]
     return [
         f"{patches[0].upper()}{patches[1:]}: silence would leave them mute. Take each one from "
         "the reference, at the times given with the jump."
@@ -255,8 +264,9 @@ def _describe(result: AnalysisResult) -> Summary:
                 for i, step in enumerate(result.progressive["steps"], start=1)
             ]
     elif verdict is Verdict.PROGRESSIVE:
-        headline = "The delay jumps at specific points"
-        details = _progressive_lines(progressive)
+        versions = describe_versions(result)
+        headline = "Two different versions" if versions else "The delay jumps at specific points"
+        details = _progressive_lines(progressive, versions)
     elif verdict is Verdict.UNRELATED:
         headline = "No reliable delay found"
         details = [

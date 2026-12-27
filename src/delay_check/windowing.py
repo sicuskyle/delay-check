@@ -1,11 +1,10 @@
+import asyncio
 import logging
 import math
 from pathlib import Path
 
 from delay_check.config import get_config
-from delay_check.commons import (
-    print_Title, print_subt, load_spinner, echo, AnalysisCancelled
-)
+from delay_check.commons import AnalysisCancelled
 from delay_check.utils import (
     ms_to_timestamp, ms_to_seconds, sec_to_ms, get_duration, load_audio_sf,
     AudioProcessingError
@@ -146,12 +145,9 @@ async def _correlate_window(
     """Correlates max_sec of reference with the dub read from dub_start: the
     same length (in reference time), plus 2*margin_sec when searching wide.
     """
-    ref_audio = await load_spinner(
-        load_audio_sf, ref_sample, ref_start, max_sec, message="Ref audio"
-    )
-    dub_audio = await load_spinner(
-        load_audio_sf, dub_sample, dub_start, (max_sec + 2 * margin_sec) / speed_ratio,
-        message="Dub audio",
+    ref_audio = await asyncio.to_thread(load_audio_sf, ref_sample, ref_start, max_sec)
+    dub_audio = await asyncio.to_thread(
+        load_audio_sf, dub_sample, dub_start, (max_sec + 2 * margin_sec) / speed_ratio
     )
     return await find_offset_fgp(
         ref_audio, dub_audio, verbose=False, dub_stretch=speed_ratio,
@@ -205,28 +201,18 @@ async def segment_delays(
     confidence_threshold = config.confidence_threshold
     deviation_cap_ms = max_sec * 1000 * TRACKING_DEVIATION_FRACTION
 
-    print_Title("Phase 1: Analyzing windows across the file", 55)
-
     try:
-        echo('Identifying the audio with the shortest duration...')
         ref_duration_sec = ms_to_seconds(get_duration(ref_sample))
         dub_duration_sec = ms_to_seconds(get_duration(dub_sample))
         # The dub's length expressed in reference time.
         max_duration_sec = min(ref_duration_sec, dub_duration_sec * speed_ratio)
     except AudioProcessingError as e:
         logging.error(f"Error getting audio duration: {e}")
-        echo(f"\n[ERROR] Failed to get audio duration: {e}")
         raise
 
     n_segments = window_count(
         max_duration_sec, max_sec, config.segments_to_analyze, config.window_spacing_sec
     )
-    echo(f"Strategy:\nFingerprints + Cross-Correlation ({n_segments} windows)")
-    analize_time = f"  > {ms_to_timestamp(sec_to_ms(max_sec))} ({str(max_sec)} Seconds)"
-    echo(f"Time to be analyzed per window: \n {analize_time}\n")
-
-    echo('Calculating all window times...')
-
     segment_results = []
     anchors: list[tuple[float, float]] = []
     pending = list(segments_times(max_duration_sec, max_sec, n_segments))
@@ -238,9 +224,6 @@ async def segment_delays(
             segment, seg_st_time = pending.pop(0)
             if should_stop is not None and should_stop():
                 raise AnalysisCancelled("Analysis cancelled")
-
-            seg_start_ts = ms_to_timestamp(sec_to_ms(seg_st_time))
-            print_subt(f" Analyzing Window #{segment} | Start Time: {seg_start_ts}", 50)
 
             async def measure(predicted_delay_ms: float) -> tuple[int, float, float, int]:
                 ref_start, dub_start = _shifted_starts(seg_st_time, predicted_delay_ms)
@@ -301,11 +284,7 @@ async def segment_delays(
                 # repeats (the same music cue minutes later) can outscore the
                 # right match in a wide search, never in this one.
                 places_ms = _expected_delays_ms(anchors, seg_st_time, deviation_cap_ms)
-                if places_ms:
-                    echo(
-                        f"    Naive delay ({delay_ms} ms) {reason}\n"
-                        f"    -- retrying where the trend puts it"
-                    )
+                logging.debug(f"Window {segment}: {delay_ms} ms {reason}, trying again")
                 for place_ms in places_ms:
                     tracked = await measure(speed_delay_ms(seg_st_time) + place_ms)
                     expected_ms = speed_delay_ms(tracked[2] + max_sec / 2) + place_ms
@@ -321,7 +300,6 @@ async def segment_delays(
                 if not settled and partial and corr_score >= confidence_threshold:
                     # Where it says it is: the whole window correlates there,
                     # or close to it, unless it was a coincidence.
-                    echo(f"    -- {delay_ms} ms on little overlap: reading the whole window there")
                     whole = await measure(delay_ms)
                     if whole[1] >= confidence_threshold and not is_partial(whole[3]):
                         delay_ms, corr_score, ref_start = whole[:3]
@@ -329,7 +307,6 @@ async def segment_delays(
                 for place_ms in places_ms or [0.0]:
                     if settled:
                         break
-                    echo(f"    -- searching {WIDE_SEARCH_SEC} s to each side")
                     wide = await measure_wide(speed_delay_ms(seg_st_time) + place_ms)
                     # Keep whichever read matched better: a real jump the
                     # naive read already caught scores the same either way.
@@ -339,8 +316,6 @@ async def segment_delays(
                         delay_ms, corr_score, ref_start = wide
                         partial = False
                     settled = wide[1] >= confidence_threshold
-
-            echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
             if corr_score >= confidence_threshold and not partial:
                 # Anchors hold the delay left over after the speed difference,
@@ -379,15 +354,6 @@ async def segment_delays(
                 on_window(segment, n_segments, segment_results[-1])
     except AudioProcessingError as e:
         logging.error(f"Error during window analysis: {e}")
-        echo(f"\n[ERROR] Failed to analyze windows: {e}")
         raise
-
-    print_subt("### Window delay list ###", 58, center=True)
-    echo(f"{'#':>2} |    Start   -   End        | {'Delay':>9} | {'Score':>6}\n" + "-" * 58)
-    for idx, segment in enumerate(segment_results, start=1):
-        echo(
-            f"{idx:>2}: |{segment['Start']} - {segment['End']}| "
-            f"{segment['Delay']:>7} ms | {segment['Score']:>6}%"
-        )
 
     return segment_results

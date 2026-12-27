@@ -12,10 +12,11 @@ right one stand out clearly: on real material it scores around 50 against
 Small differences (24 vs 23.976, 0.1 %) barely affect a single window, so
 they are left to the linear fit over the measured windows (drift.py).
 """
+import logging
 import statistics
 from pathlib import Path
 
-from delay_check.commons import echo, run_in_threads
+from delay_check.commons import run_in_threads
 from delay_check.config import get_config
 from delay_check.fgp import offset_fgp
 from delay_check.utils import get_duration, load_audio_sf, ms_to_seconds
@@ -112,7 +113,6 @@ async def detect_speed_ratio(
     ref_duration_sec = ms_to_seconds(get_duration(ref_sample))
     dub_duration_sec = ms_to_seconds(get_duration(dub_sample))
 
-    echo("Checking for a frame-rate conversion (23.976 / 24 / 25 fps)...")
     # Every probe of every candidate is independent: they all run in threads.
     candidates = {"1": 1.0, **CANDIDATE_RATIOS}
     probe_scores = {label: [] for label in candidates}
@@ -162,8 +162,7 @@ async def detect_speed_ratio(
             scores[label] = max(scores[label], await wide(label))
         label = confirmed(label)
     if label is None:
-        echo("    No frame-rate conversion found")
         return {"ratio": 1.0, "label": None, "scores": scores}
 
-    echo(f"    Dub looks converted: {label} (score {scores[label]} vs {scores['1']})")
+    logging.info(f"Dub looks converted: {label} (score {scores[label]} vs {scores['1']})")
     return {"ratio": CANDIDATE_RATIOS[label], "label": label, "scores": scores}

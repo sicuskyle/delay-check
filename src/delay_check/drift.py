@@ -1,4 +1,4 @@
-from delay_check.commons import print_subt
+from delay_check.commons import echo, heading, say
 from delay_check.utils import ms_to_timestamp
 
 
@@ -182,20 +182,16 @@ def detect_progressive_delay(
 
 
 def print_timebase_drift(drift: dict) -> None:
-    print_subt("### Timebase drift Detected ###", 55, center=True)
-    print(
-        f" ### Dubbed is {drift['percent']:.3f}% ({drift['ppm']} ppm) "
-        f"{drift['direction']} than reference"
+    heading("The dub plays at another speed")
+    conversion = f": {drift['conversion']}" if drift.get("conversion") else ""
+    say(
+        f"The dub is {drift['percent']:.3f}% ({drift['ppm']} ppm) {drift['direction']} than "
+        f"the reference{conversion}. The delay moves {drift['slope_ms_per_s']:+.3f} ms per "
+        "second, so no single one corrects it."
     )
-    if drift.get("conversion"):
-        print(f" ### Matches a frame-rate conversion: {drift['conversion']}")
-    print(f" ### Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second")
-    print(" ### Recommendation: apply tempo correction, not a fixed offset")
-    print(
-        f' ### Suggested: ffmpeg -i dubbed -af "atempo={drift["atempo"]:.6f}" output'
-    )
+    echo(f"\n 1. Correct the speed: ffmpeg -i dubbed -af \"atempo={drift['atempo']:.6f}\" output")
     if "delay_after_tempo_ms" in drift:
-        print(f" ### Then apply a delay of {drift['delay_after_tempo_ms']} ms")
+        echo(f" 2. Then apply a delay of {drift['delay_after_tempo_ms']} ms")
 
 
 def _ts(seconds: float) -> str:
@@ -204,7 +200,7 @@ def _ts(seconds: float) -> str:
 
 def describe_start(progressive: dict) -> str:
     """What to do before any jump: the delay the file starts with."""
-    return f"apply a delay of {progressive['start_delay_ms']:.0f} ms to the whole dub first"
+    return f"apply a delay of {progressive['start_delay_ms']:.0f} ms to the whole dub"
 
 
 def describe_step(step: dict) -> str:
@@ -242,24 +238,73 @@ def describe_step(step: dict) -> str:
     )
 
 
-def print_progressive_delay(progressive: dict) -> None:
-    steps = progressive["steps"]
-    print_subt("### Progressive Delay Detected ###", 55, center=True)
-    print(
-        f" ### Found {len(steps)} localized jump(s) totaling "
-        f"{progressive['total_jump_ms']:+.0f} ms -- not a constant-rate drift"
+def _jump_row(number: int, step: dict, ref_width: int) -> str:
+    """The row of a located jump in the table of print_jumps()."""
+    ref = _ts(step["ref_sec"])
+    fix = "cut" if step["action"] == "cut" else "silence"
+    if step.get("patch"):
+        fix = "scene"
+        ref += f" - {_ts(step['ref_sec'] + step['jump_ms'] / 1000)}"
+    first, last = (sec - step["dub_sec"] for sec in step["span_dub_sec"])
+    return (
+        f"{number:>2} {fix:<7} {abs(step['jump_ms']):>7.0f} ms  {ref:<{ref_width}}  "
+        f"{_ts(step['dub_sec'])}  {first:>+6.2f} {last:>+6.2f}"
     )
-    print(" ### Recommendation: fix each point individually, in order")
-    print(" ###   (a global tempo change will not correct this)")
-    print(
-        " ### A positive jump means the dub lacks something the reference\n"
-        " ### has (insert silence there, or that stretch of the reference\n"
-        " ### when it has sound); a negative one means the dub has extra\n"
-        " ### content (cut it there). Times are in the reference,\n"
-        " ### where each point lands once the fixes before it are applied;\n"
-        " ### the jump can be anywhere in the span given with each point."
-    )
+
+
+# What each kind of fix in the table means, in the order they are explained.
+_FIXES = {
+    "silence": "Silence: insert that much; the dub lacks a pause.",
+    "scene": "Scene: insert that stretch of the reference; silence would leave it mute. "
+             "--patches writes the list as labels for Audacity.",
+    "cut": "Cut: remove that much from the dub; the reference does not have it.",
+}
+
+
+def print_jumps(steps: list[dict]) -> None:
+    """The jumps as a table, one row each, and what its columns mean. The
+    same as describe_step() says, with the span as how far the point can
+    move. A jump that could not be located has only the two windows it is
+    between."""
+    located = [step for step in steps if "dub_sec" in step]
+    ref_width = 27 if any(step.get("patch") for step in located) else 16
+    if located:
+        header = (
+            f"{'#':>2} {'Fix':<7} {'Amount':>10}  {'In the reference':<{ref_width}}  "
+            f"{'In the dub':<12}  {'Can move (s)':>13}"
+        )
+        echo(f"\n{header}\n{'-' * len(header)}")
+    fixes = set()
+    for number, step in enumerate(steps, start=1):
+        if "dub_sec" not in step:
+            echo(f"{number:>2} {describe_step(step)}")
+            continue
+        row = _jump_row(number, step, ref_width)
+        fixes.add(row.split()[1])
+        echo(row)
+    if not located:
+        return
+    echo()
+    for fix, meaning in _FIXES.items():
+        if fix in fixes:
+            say(meaning)
+    say("In the dub: its place in the file as it is, before any fix. Can move: how much "
+        "earlier or later it can go; any place in between fits.")
+
+
+def print_progressive_delay(progressive: dict, versions: str | None = None) -> None:
+    """versions: what tells two versions apart (see
+    patches.describe_versions), when that is what the jumps are."""
+    count = len(progressive["steps"])
+    points = "one point" if count == 1 else f"{count} points"
+    if versions:
+        heading("Two different versions")
+        say(f"{versions} The delay jumps at {points}: no fixed delay corrects it.")
+    else:
+        heading("The delay jumps")
+        say(f"It jumps at {points}, {progressive['total_jump_ms']:+.0f} ms in all: no fixed "
+            "delay nor tempo change corrects it.")
     if "start_delay_ms" in progressive:
-        print(f"    Start: {describe_start(progressive)}")
-    for i, step in enumerate(steps, start=1):
-        print(f"    #{i}: {describe_step(step)}")
+        echo()
+        say(f"First, {describe_start(progressive)}. Then, in order:")
+    print_jumps(progressive["steps"])

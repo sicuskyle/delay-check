@@ -1,7 +1,6 @@
 import statistics
 
 from delay_check.config import get_config
-from delay_check.commons import print_Title
 
 
 config = get_config()
@@ -84,18 +83,6 @@ def aggregate_delay(segment_results: list[dict]) -> tuple:
         return int(round(statistics.median(cluster))), cluster
 
     return None, []
-
-
-def print_confidence_strategy(anchored: bool = True) -> None:
-    print_Title("Phase 2: Confidence level (constant delay)", 55)
-    print("Strategy: Cross-Correlation Consistency Check")
-    if anchored:
-        print("* Anchor Point: Median delay across correlated windows")
-    else:
-        print("* Anchor Point: Establishes base delay from first Segment")
-    print(f"* Multi-Point Analysis: Samples {config.segments_to_analyze} windows across the file.")
-    print("* Drift Calculation: Measures variance against the anchor.")
-    print("* Confidence Scoring: Detects VFR or edits via sync penalties.\n")
 
 
 def calculate_confidence(delays: list[int], anchor: int | None = None) -> tuple[float, list[dict]]:

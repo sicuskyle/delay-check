@@ -5,7 +5,7 @@ import pytest
 
 from delay_check import commons
 from delay_check.commons import (
-    AnalysisCancelled, CommandError, echo, load_spinner, run_cmd, run_in_threads,
+    AnalysisCancelled, CommandError, echo, run_cmd, run_in_threads,
 )
 
 
@@ -21,8 +21,8 @@ class TestConsoleOutput:
         monkeypatch.setattr(commons, "_console_output", False)
 
         echo("hello")
-        commons.print_Title("title")
-        commons.print_subt("subtitle")
+        commons.heading("title")
+        commons.say("sentence")
 
         assert capsys.readouterr().out == ""
 
@@ -30,14 +30,11 @@ class TestConsoleOutput:
         monkeypatch.setattr(sys, "stdout", None)
         assert commons.console_enabled() is False
 
-    @pytest.mark.asyncio
-    async def test_spinner_writes_nothing_when_turned_off(self, monkeypatch, capsys):
-        monkeypatch.setattr(commons, "_console_output", False)
-
-        result = await load_spinner(lambda a, b: a + b, 2, 3, message="Adding")
-
-        assert result == 5
-        assert capsys.readouterr().out == ""
+    def test_a_sentence_is_cut_into_lines_that_fit(self, capsys):
+        commons.say("word " * 40)
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 3
+        assert all(line.startswith(" word") and len(line) < 80 for line in lines)
 
 
 class TestRunCmd:
