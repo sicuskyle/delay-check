@@ -132,3 +132,11 @@ class TestMarkReliable:
             {"Delay": 45000, "Score": 58.0, "Partial": True}, {"Delay": 45001, "Score": 9.0},
         ]
         assert mark_reliable(segments, threshold=20, tolerance=25) == [True, True]
+
+    def test_two_windows_over_little_overlap_do_not_vouch_for_each_other(self):
+        # Observed: chance peaks gather where the overlap is smallest.
+        segments = [
+            {"Delay": -50960, "Score": 36.4, "Partial": True},
+            {"Delay": -50966, "Score": 12.1, "Partial": True},
+        ]
+        assert mark_reliable(segments, threshold=20, tolerance=25) == [False, False]

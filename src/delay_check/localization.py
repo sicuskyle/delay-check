@@ -87,6 +87,17 @@ SPAN_MARGIN_SEC = 0.05
 SPLIT_MIN_PROBES = 2
 SPLIT_AGREE_MS = 25
 
+# Two jumps closer together than that many probes still come out as one, and
+# what is between them plays at the delay of one side. Between two cuts of a
+# film (some jump of SCENE_JUMP_MS or more), PROBE_SEC on each side of a
+# located jump is checked at its own delay, and only where it does not match
+# is it looked for between the two (see _between_beside), every
+# BESIDE_STEP_SEC (s) for BESIDE_PROBES probes. It has to be further than
+# SWEEP_OFF_MS from both: dialogue alone puts a probe up to ~320 ms off.
+BESIDE_STEP_SEC = 5.0
+BESIDE_PROBES = 4
+BESIDE_DEPTH = 3    # a jump is split in two at most this many times over
+
 # The opposite: two jumps that are one, because the window they meet at
 # measured off (see _without_off_window). Dialogue put a window up to about
 # 320 ms off on a real pair, so one of the two is at most this big (ms).
@@ -939,6 +950,96 @@ def _measure(files: _Files, center: float, low_ms: float, high_ms: float) -> tup
     return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0), score
 
 
+def _measure_dub(
+    files: _Files, center: float, low_ms: float, high_ms: float,
+) -> tuple[float, float]:
+    """_measure with the files swapped: PROBE_SEC of the dub around center
+    (seconds of the corrected dub), looked for in the reference."""
+    dub_start = center - PROBE_SEC / 2
+    margin = 1.0
+    ref_start = dub_start + low_ms / 1000 - margin
+    ref_len = PROBE_SEC + (high_ms - low_ms) / 1000 + 2 * margin
+    lag_ms, score = offset_fgp(
+        files.ref_audio(ref_start, ref_len), files.dub_audio(dub_start, PROBE_SEC),
+        verbose=False, min_overlap_fraction=0.9, dub_stretch=files.ratio,
+    )
+    return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0), score
+
+
+async def _between_beside(files: _Files, step: dict, should_stop=None):
+    """(first_sec, last_sec, delay_ms) of a stretch of the reference beside a
+    located jump, or inside its span, that is at neither of its two delays
+    but between them, or None: then the jump is two, one on each side of it.
+
+    The probes are taken from the file that has nothing extra there: the dub
+    when the reference has more, the reference when the dub does. In the
+    other one the stretch can be anywhere in what looks like the gap.
+    """
+    delay_a, delay_b = step["before_delay_ms"], step["after_delay_ms"]
+    small, large = sorted((delay_a, delay_b))
+    if large - small <= 2 * SWEEP_OFF_MS:
+        return None
+    first, last = step["span_ref_sec"]
+    gap_sec = max(step["jump_ms"], 0) / 1000
+    half = PROBE_SEC / 2
+    from_dub = gap_sec > 0
+    # Both ends of the span, on the time of the file the probes come from.
+    offset = delay_a / 1000 if from_dub else 0.0
+    left, right = first - offset, last - offset
+    moves = [half + i * BESIDE_STEP_SEC for i in range(BESIDE_PROBES)]
+    # Inside the span neither delay matched: no need to check it.
+    centers = list(np.arange(left + BESIDE_STEP_SEC, right - BESIDE_STEP_SEC, BESIDE_STEP_SEC))
+    if await _probe(files, first - half, delay_a, delay_a) is None:
+        centers += [left - move for move in moves]
+    if await _probe(files, last + gap_sec + half, delay_b, delay_b) is None:
+        centers += [right + move for move in moves]
+    if not centers:
+        return None
+    centers.sort()
+    measure = _measure_dub if from_dub else _measure
+    measured = await run_in_threads(
+        lambda center: measure(files, center, small, large), centers, should_stop
+    )
+    between = [
+        (center, delay, score) for center, (delay, score) in zip(centers, measured)
+        if small + SWEEP_OFF_MS < delay < large - SWEEP_OFF_MS
+    ]
+    threshold = get_config().confidence_threshold
+    best = max(between, key=lambda probe: probe[2], default=None)
+    if best is None or best[2] < threshold:
+        return None
+    group = [probe for probe in between if abs(probe[1] - best[1]) <= SPLIT_AGREE_MS]
+    if len(group) < SPLIT_MIN_PROBES:
+        return None
+    middle = float(np.median([delay for _, delay, _ in group]))
+    offset = middle / 1000 if from_dub else 0.0
+    return group[0][0] + offset, group[-1][0] + offset, middle
+
+
+async def _locate_all(files: _Files, step: dict, should_stop, depth: int) -> list[dict]:
+    """locate_step for a jump, or for each of the ones it turns out to be
+    (see _between_beside), split up to depth times."""
+    if should_stop is not None and should_stop():
+        raise AnalysisCancelled("Analysis cancelled")
+    located = await locate_step(files.ref, files.dub, step, files)
+    between = await _between_beside(files, located, should_stop) if depth else None
+    if between is None:
+        return [located]
+    first, last, middle = between
+    before = {
+        **step, "after_time_sec": first, "after_delay_ms": middle,
+        "jump_ms": middle - step["before_delay_ms"],
+    }
+    after = {
+        **step, "before_time_sec": last, "before_delay_ms": middle,
+        "jump_ms": step["after_delay_ms"] - middle,
+    }
+    return [
+        *await _locate_all(files, before, should_stop, depth - 1),
+        *await _locate_all(files, after, should_stop, depth - 1),
+    ]
+
+
 async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
     """The jump as one or more. Two jumps can fall between the same two
     windows, or around a window that measured nothing reliable (dialogue
@@ -1072,9 +1173,10 @@ async def locate_steps(
     parts = []
     for step in progressive["steps"]:
         parts += await split_step(files, step, should_stop)
+    # Only the cuts of a film change this often; the pauses of an episode are
+    # minutes apart, and looking there would only take time.
+    scenes = any(abs(step["jump_ms"]) >= SCENE_JUMP_MS for step in progressive["steps"])
     located = []
     for part in await _join_split_jumps(files, parts, should_stop):
-        if should_stop is not None and should_stop():
-            raise AnalysisCancelled("Analysis cancelled")
-        located.append(await locate_step(ref_sample, dub_sample, part, files))
+        located += await _locate_all(files, part, should_stop, BESIDE_DEPTH if scenes else 0)
     return located

@@ -44,8 +44,9 @@ MIN_CONSTANT_COVERAGE = 0.5
 
 # When more than this fraction of the reference still does not match with
 # every jump fixed, the jumps are not to be applied (see _check_jumps). Two
-# cuts of a film left 8%; real dubs with 4 to 12 scenes taken out, 0 to 2%.
-MAX_UNEXPLAINED = 0.05
+# cuts of a film with about 55 changes left 5%; two other pairs with 13 and 17,
+# and real dubs with 4 to 12 scenes taken out, 0 to 2%.
+MAX_UNEXPLAINED = 0.03
 
 # A single window may leave an otherwise constant delay by up to this much
 # (when the windows on both sides agree) without changing the verdict; it is

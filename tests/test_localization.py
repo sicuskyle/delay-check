@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -752,6 +754,64 @@ class TestSplitStep:
         assert located[1]["span_ref_sec"][0] - 0.1 <= 162 <= located[1]["span_ref_sec"][1] + 0.1
 
 
+class TestScenesCloseTogether:
+    """Two jumps too close for two probes of split_step in a row between
+    them, which makes them one; what is beside a located jump tells."""
+
+    _files = TestSplitStep._files
+    _step = staticmethod(TestSplitStep._step)
+
+    @staticmethod
+    def _with_scenes(programme, scenes):
+        """programme with other content put in at each (at_sec, seconds)."""
+        parts, cursor = [], 0
+        for n, (at, seconds) in enumerate(scenes):
+            parts += [programme[cursor:int(at * SR)], _programme(seconds, seed=50 + n)]
+            cursor = int(at * SR)
+        return np.concatenate(parts + [programme[cursor:]])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra_in, at", [("ref", 90), ("dub", 98)])
+    async def test_two_scenes_24_s_apart_are_told_apart(self, tmp_path, extra_in, at):
+        programme = _programme(240.0)
+        longer = self._with_scenes(programme, [(at, 8), (at + 24, 6)])
+        in_ref = extra_in == "ref"
+        files = self._files(tmp_path, *((longer, programme) if in_ref else (programme, longer)))
+        sign = 1 if in_ref else -1
+        progressive = {"steps": [self._step(40.0, 200.0, 0.0, sign * 14000.0)]}
+
+        located = await locate_steps(files.ref, files.dub, progressive)
+
+        assert [round(s["jump_ms"], -1) for s in located] == [sign * 8000, sign * 6000]
+        # The second one is 8 s further in the file that has the first scene.
+        for step, place in zip(located, (at, at + 32 if in_ref else at + 24)):
+            assert step["span_ref_sec"][0] - 0.1 <= place <= step["span_ref_sec"][1] + 0.1
+
+    @pytest.mark.asyncio
+    async def test_other_content_beside_a_scene_is_not_a_second_jump(self, tmp_path):
+        programme = _programme(240.0)
+        dub = programme.copy()
+        dub[100 * SR:120 * SR] = _programme(20.0, seed=99)
+        files = self._files(tmp_path, self._with_scenes(programme, [(100, 14)]), dub)
+        progressive = {"steps": [self._step(40.0, 200.0, 0.0, 14000.0)]}
+
+        located = await locate_steps(files.ref, files.dub, progressive)
+
+        assert [round(s["jump_ms"], -1) for s in located] == [14000]
+
+    @pytest.mark.asyncio
+    async def test_the_pauses_of_an_episode_are_not_looked_at_again(self, tmp_path, monkeypatch):
+        async def never(*args):
+            raise AssertionError("only between two cuts of a film")
+
+        monkeypatch.setattr(localization, "_between_beside", never)
+        programme = _programme(240.0)
+        files = self._files(tmp_path, TestSplitStep._with_pauses(programme, (120,)), programme)
+        progressive = {"steps": [self._step(40.0, 200.0, 0.0, 2000.0)]}
+
+        assert len(await locate_steps(files.ref, files.dub, progressive)) == 1
+
+
 class TestJoinSplitJumps:
     """Windows at 100, 200 and 400 s; the middle one measured something else
     than both, so the steps meet at it."""
@@ -863,7 +923,9 @@ class TestJoinSplitJumps:
         async def locate(ref, dub, step, files):
             return step
 
-        monkeypatch.setattr(localization, "_Files", lambda ref, dub, ratio: None)
+        monkeypatch.setattr(
+            localization, "_Files", lambda ref, dub, ratio: SimpleNamespace(ref=ref, dub=dub)
+        )
         monkeypatch.setattr(localization, "split_step", split)
         monkeypatch.setattr(localization, "locate_step", locate)
 

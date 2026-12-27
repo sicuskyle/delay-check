@@ -5,8 +5,8 @@ import pytest
 from delay_check import windowing
 from delay_check.commons import AnalysisCancelled
 from delay_check.windowing import (
-    segments_times, window_count, _predict_delay_ms, _shifted_starts, _clamp_start,
-    _window_delay_ms,
+    segments_times, window_count, _expected_delays_ms, _predict_delay_ms, _shifted_starts,
+    _clamp_start, _window_delay_ms,
     segment_delays,
 )
 
@@ -65,6 +65,30 @@ class TestPredictDelayMs:
         anchors = [(0.0, -100.0), (45.0, -10.0)]
         predicted = _predict_delay_ms(anchors, 90.0)
         assert predicted == pytest.approx(80.0)
+
+
+class TestExpectedDelaysMs:
+    def test_nothing_is_expected_before_the_first_anchor(self):
+        assert _expected_delays_ms([], 900.0, 12_000.0) == []
+
+    def test_a_steady_trend_is_followed(self):
+        # 0.1% of speed difference over three windows.
+        anchors = [(0.0, 0.0), (300.0, 300.0), (600.0, 600.0)]
+        assert _expected_delays_ms(anchors, 900.0, 12.0) == [pytest.approx(900.0)]
+
+    def test_after_a_scene_the_last_window_goes_first(self):
+        # The line over a step points at neither of its two delays.
+        anchors = [(0.0, 0.0), (300.0, 0.0), (600.0, 0.0), (900.0, 90_000.0)]
+        first, second = _expected_delays_ms(anchors, 1500.0, 12_000.0)
+        assert first == 90_000.0
+        assert second != first
+
+    def test_a_line_too_steep_to_be_speed_is_not_trusted(self):
+        # Two steps of the same size: the line passes right by the last window.
+        anchors = [(0.0, 0.0), (300.0, 100_000.0), (600.0, 200_000.0)]
+        assert _expected_delays_ms(anchors, 900.0, 12_000.0) == [
+            200_000.0, pytest.approx(300_000.0),
+        ]
 
 
 class TestShiftedStarts:
@@ -427,6 +451,43 @@ class TestLargeStartDelay:
         assert starts[:3] == [0.0, 45.0, 90.0]
         assert all(0 < b - a <= 45.0 for a, b in zip(starts, starts[1:]))
         assert results[-1]["EndSec"] == pytest.approx(250.0)
+
+    @pytest.mark.asyncio
+    async def test_windows_follow_a_dub_that_lacks_long_scenes(self, monkeypatch):
+        # The delay stays at 0 for half of the film and then goes up by three
+        # scenes of 230 s each. A line over all the windows falls behind, and
+        # past the second scene the wide search around it does not reach.
+        steps = [(1500, 230_000), (1900, 460_000), (2300, 690_000)]
+
+        class Config(_FakeConfig):
+            window_spacing_sec = 100
+
+        monkeypatch.setattr(windowing, "config", Config())
+        monkeypatch.setattr(
+            windowing, "get_duration",
+            lambda path: 3_000_000 if path.name == "ref.wav" else 2_310_000,
+        )
+
+        def true_ms(t):
+            return max([0] + [ms for at, ms in steps if t >= at])
+
+        async def correlate(ref, dub, ref_start, dub_start, max_sec, ratio=1.0, margin_sec=0.0):
+            lag_ms = true_ms(ref_start) - (ref_start - dub_start) * 1000
+            # A wide read starts margin_sec earlier in the dub.
+            within = -margin_sec * 2000 - 5000 <= lag_ms <= 5000
+            return (lag_ms, 80.0) if within else (0, 1.0)
+
+        monkeypatch.setattr(windowing, "_correlate_window", correlate)
+        monkeypatch.setattr(
+            windowing, "_window_delay_ms",
+            lambda ref_start, dub_start, lag_ms, max_sec, ratio=1.0:
+                (ref_start - dub_start) * 1000 + lag_ms,
+        )
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
+        lost = [s["StartSec"] for s in results if s["Delay"] != true_ms(s["StartSec"])]
+        assert lost == []
 
     @pytest.mark.asyncio
     async def test_no_extra_window_for_a_small_delay(self, monkeypatch):

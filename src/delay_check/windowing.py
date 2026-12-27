@@ -98,6 +98,10 @@ WIDE_SEARCH_SEC = 240
 # inside the dub read count; see find_offset_fgp.
 WIDE_SEARCH_MIN_OVERLAP = 0.9
 
+# The steepest a trend over the windows can be and still come from a
+# difference in speed (ms of delay per ms): 25 against 23.976 fps is 0.043.
+MAX_TREND_SLOPE = 0.05
+
 # A delay that leaves less than this fraction of the window overlapping was
 # measured on little sound: music that repeats seconds away can match there
 # while the right place overlaps too little to be seen at all. Unless it is
@@ -153,6 +157,33 @@ async def _correlate_window(
         ref_audio, dub_audio, verbose=False, dub_stretch=speed_ratio,
         min_overlap_fraction=WIDE_SEARCH_MIN_OVERLAP if margin_sec else None,
     )
+
+
+def _expected_delays_ms(
+    anchors: list[tuple[float, float]], t: float, tolerance_ms: float,
+) -> list[float]:
+    """The delays to look around at time t (seconds), likeliest first; none
+    when there is no anchor yet.
+
+    The running trend, as long as it can be a difference in speed: no
+    steeper than MAX_TREND_SLOPE, and passing within tolerance_ms of the
+    last window. When one file lacks whole scenes the delay goes in steps
+    instead, and a line over them points nowhere: then the last window's
+    delay goes first, since that is where the next one starts from.
+    """
+    if not anchors:
+        return []
+    trend = _predict_delay_ms(anchors, t)
+    last_time, last_delay = anchors[-1]
+    if abs(trend - last_delay) <= tolerance_ms:
+        return [trend]
+    at_last = _predict_delay_ms(anchors, last_time)
+    if (
+        abs(at_last - last_delay) <= tolerance_ms
+        and abs(trend - at_last) <= MAX_TREND_SLOPE * abs(t - last_time) * 1000
+    ):
+        return [trend]
+    return [last_delay, trend]
 
 
 async def segment_delays(
@@ -252,7 +283,9 @@ async def segment_delays(
             partial = is_partial(lag_ms)
             if anchors:
                 middle = ref_start + max_sec / 2
-                expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
+                expected_ms = speed_delay_ms(middle) + _expected_delays_ms(
+                    anchors, middle, deviation_cap_ms
+                )[0]
                 if abs(delay_ms - expected_ms) > deviation_cap_ms:
                     reason = f"diverges from tracked trend ({expected_ms:.0f} ms)"
                 partial = partial and abs(delay_ms - expected_ms) > PARTIAL_TREND_MS
@@ -263,20 +296,19 @@ async def segment_delays(
 
             if reason is not None:
                 retried = True
-                predicted_ms = speed_delay_ms(seg_st_time)
                 settled = False
-                if anchors:
-                    # First where the trend says it is: content that repeats
-                    # (the same music cue minutes later) can outscore the
-                    # right match in a wide search, never in this one.
-                    predicted_ms += _predict_delay_ms(anchors, seg_st_time)
+                # First where the other windows say it is: content that
+                # repeats (the same music cue minutes later) can outscore the
+                # right match in a wide search, never in this one.
+                places_ms = _expected_delays_ms(anchors, seg_st_time, deviation_cap_ms)
+                if places_ms:
                     echo(
                         f"    Naive delay ({delay_ms} ms) {reason}\n"
                         f"    -- retrying where the trend puts it"
                     )
-                    tracked = await measure(predicted_ms)
-                    middle = tracked[2] + max_sec / 2
-                    expected_ms = speed_delay_ms(middle) + _predict_delay_ms(anchors, middle)
+                for place_ms in places_ms:
+                    tracked = await measure(speed_delay_ms(seg_st_time) + place_ms)
+                    expected_ms = speed_delay_ms(tracked[2] + max_sec / 2) + place_ms
                     settled = (
                         tracked[1] >= confidence_threshold
                         and abs(tracked[0] - expected_ms) <= deviation_cap_ms
@@ -284,6 +316,8 @@ async def segment_delays(
                     if settled or tracked[1] > corr_score:
                         delay_ms, corr_score, ref_start = tracked[:3]
                         partial = not settled and is_partial(tracked[3])
+                    if settled:
+                        break
                 if not settled and partial and corr_score >= confidence_threshold:
                     # Where it says it is: the whole window correlates there,
                     # or close to it, unless it was a coincidence.
@@ -292,9 +326,11 @@ async def segment_delays(
                     if whole[1] >= confidence_threshold and not is_partial(whole[3]):
                         delay_ms, corr_score, ref_start = whole[:3]
                         settled, partial = True, False
-                if not settled:
+                for place_ms in places_ms or [0.0]:
+                    if settled:
+                        break
                     echo(f"    -- searching {WIDE_SEARCH_SEC} s to each side")
-                    wide = await measure_wide(predicted_ms)
+                    wide = await measure_wide(speed_delay_ms(seg_st_time) + place_ms)
                     # Keep whichever read matched better: a real jump the
                     # naive read already caught scores the same either way.
                     # Over little overlap a high score means less, so there
@@ -302,6 +338,7 @@ async def segment_delays(
                     if wide[1] > corr_score or (partial and wide[1] >= confidence_threshold):
                         delay_ms, corr_score, ref_start = wide
                         partial = False
+                    settled = wide[1] >= confidence_threshold
 
             echo(f"    Delay: {delay_ms} ms | Correlation score: {corr_score}%")
 
