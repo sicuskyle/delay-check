@@ -122,6 +122,19 @@ class TestDescribe:
                 "to 00:01:29.600).") in text
         assert text.index("Start:") < text.index("Jump 1:")
 
+    def test_a_scene_is_taken_from_the_reference(self):
+        scene = dict(
+            _PROGRESSIVE["steps"][0], ref_sec=90.5, dub_sec=89.5, action="insert", patch=True,
+            span_ref_sec=(90.45, 90.6), span_dub_sec=(89.45, 89.6),
+        )
+        text = _text(describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.PROGRESSIVE,
+            progressive=dict(_PROGRESSIVE, start_delay_ms=1685.0, steps=[scene]),
+        )))
+        assert "insert 2000 ms of the reference (00:01:30.500 - 00:01:32.500) at" in text
+        assert "ms of silence" not in text
+        assert "The jump is a scene the dub lacks" in text
+
     def test_window_slightly_off_is_pointed_out(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.CONSTANT, median_delay_ms=11,

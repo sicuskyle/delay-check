@@ -31,6 +31,7 @@ delay-check/
 │       ├── speed.py         # Frame-rate conversion check (Phase 0)
 │       ├── utils.py         # Audio-specific utilities
 │       ├── localization.py  # Locating jumps, edge probes, content sweep
+│       ├── patches.py       # Scenes to take from the reference, as Audacity labels
 │       ├── plan.py          # The plan file delay-sync applies
 │       ├── windowing.py     # Window analysis, tracking and wide search
 │       ├── gui/             # Optional PySide6 interface
@@ -78,6 +79,7 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 | `drift_percent`, `conversion` | The speed difference and the frame-rate conversion named |
 | `unmatched_edges` | Which edges are reported as not matching (`["start"]`, `["end"]`, ...) |
 | `differing` | How many stretches the content sweep reports |
+| `patches` | How many jumps are scenes only the reference has |
 | `doubtful_jumps` | Whether the jumps found should not be applied as they are (`true`/`false`) |
 | `shifted_ms` | How far each stretch out of place is from the delay (`[-300]`; `[]` for none) |
 | `uncovered` | Which edges have sound the dub lacks once corrected (`["start"]`, `["end"]`, ...) |

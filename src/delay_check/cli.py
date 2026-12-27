@@ -17,6 +17,7 @@ from delay_check.confidence import print_confidence_strategy
 from delay_check.drift import describe_step, print_timebase_drift, print_progressive_delay
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import hard_to_notice
+from delay_check.patches import describe_patches, patch_paths, write_patches
 from delay_check.plan import PlanError, build_plan, default_plan_path, write_plan
 
 
@@ -187,6 +188,16 @@ def _report_jumps_doubt(result) -> None:
         )
 
 
+def _report_patches(result) -> None:
+    patches = describe_patches(result)
+    if patches is not None:
+        print(
+            f"\n Note: {patches}.\n"
+            " Silence would leave them mute: take each one from the reference, at the times\n"
+            " given with the jump. --patches writes them as labels for Audacity."
+        )
+
+
 def _report_differing(result) -> None:
     if result.differing and result.verdict is Verdict.PROGRESSIVE:
         print("\n Note: with the jumps above fixed, the reference still does not match at:")
@@ -287,9 +298,24 @@ def _export_plan(result, ref_file_info: FileInfo, dub_file_info: FileInfo, plan_
     print(f' Apply it with: delay-sync DUB --plan "{path}"')
 
 
+def _export_patches(result, dub_file_info: FileInfo, folder: str) -> None:
+    """Writes the scenes to take from the reference (see patches.py), to
+    folder or, when it is empty, next to the dub."""
+    print_subt("### Patches from the reference ###", 55, center=True)
+    if describe_patches(result) is None:
+        print(" No patches: no jump is a scene only the reference has.")
+        return
+    paths = patch_paths(dub_file_info, Path(folder) if folder else None)
+    write_patches(result, paths)
+    print(f" What to take from the reference: {paths[0]}")
+    print(f" Where it goes in the dub:        {paths[1]}")
+    print(" In Audacity: File > Import > Labels, one with each audio. Those of the dub are\n"
+          " for the file as it is: work from the last one to the first.")
+
+
 async def delay_check():
     try:
-        ref_file, dub_file, plan_path = initargs()
+        ref_file, dub_file, plan_path, patches_folder = initargs()
     except (FileValidationError, AudioProcessingError) as e:
         print(f"\n[ERROR] {e}")
         return None
@@ -312,6 +338,7 @@ async def delay_check():
         delay = _report_result(result, dub_file_info)
         _report_isolated_windows(result)
         _report_jumps_doubt(result)
+        _report_patches(result)
         _report_unmatched_edges(result)
         _report_differing(result)
         _report_shifted(result)
@@ -320,6 +347,8 @@ async def delay_check():
         _report_silent_dub(result)
         if plan_path is not None:
             _export_plan(result, ref_file_info, dub_file_info, plan_path)
+        if patches_folder is not None:
+            _export_patches(result, dub_file_info, patches_folder)
         return delay
 
     except (FileValidationError, AudioProcessingError) as e:
@@ -351,14 +380,16 @@ def main():
         sys.exit(1)
 
 
-def initargs() -> tuple[str, str, str | None]:
-    """(reference, dubbed, plan): plan is None without --plan, "" for
-    --plan alone (next to the dub) and the path given otherwise."""
+def initargs() -> tuple[str, str, str | None, str | None]:
+    """(reference, dubbed, plan, patches): plan is None without --plan, ""
+    for --plan alone (next to the dub) and the path given otherwise; patches
+    likewise, with a folder."""
     parser = argparse.ArgumentParser(
         prog="delay-check",
         usage=(
             "delay-check [reference] [dubbed]\n"
             "       delay-check [reference] [dubbed] --plan [FILE]\n"
+            "       delay-check [reference] [dubbed] --patches [FOLDER]\n"
             "       delay-check --clear-cache   delete cached audio samples\n"
             "       delay-check -h              show full help"
         ),
@@ -413,6 +444,15 @@ def initargs() -> tuple[str, str, str | None]:
     )
 
     parser.add_argument(
+        "--patches", nargs="?", const="", metavar="FOLDER",
+        help=(
+            "after the files: also write the scenes only the reference has, as two\n"
+            "label files for Audacity (what to take from the reference and where\n"
+            "it goes in the dub), to FOLDER or next to the dub"
+        )
+    )
+
+    parser.add_argument(
         "reference", nargs="?", help="Reference audio or video file"
     )
 
@@ -453,7 +493,10 @@ def initargs() -> tuple[str, str, str | None]:
         if not org_path.is_file():
             parser.error(f'"{org_path}" is not a valid file')
 
-    return REFERENCE, DUBBED, args.plan
+    if args.patches and not Path(args.patches).is_dir():
+        parser.error(f'the folder for --patches does not exist: "{args.patches}"')
+
+    return REFERENCE, DUBBED, args.plan, args.patches
 
 
 if __name__ == "__main__":

@@ -84,6 +84,8 @@ For a progressive delay, each jump is first known only to lie between two window
 
 Inside a pause there is nothing to align (silence, or the tail of a fade), so any point of it fits equally well: the span is what alignment knows, and the point is only one value within it. On a real episode, checked by eye against the levels, the best place to edit was 64 to 544 ms from the point, and inside the span in 9 of 10 cases (the tenth 24 ms outside it, hence the margin). Where in the span to edit is a matter of the dub's levels (the quietest place, at the bottom of the valley between two scenes), not of alignment.
 
+What the dub lacks at a jump is then told apart: a pause, where silence goes, or a scene, which has to be taken from the reference. The reference's levels say it. At the point of the span that leaves the least sound in what is missing, at least 0.5 s of it above -55 dBFS make it a scene. That point and not the best guess, because around a pause the others take in the end of one scene or the start of the next. In the 31 pauses of six real episodes there was 0.1 s at most; in the 30 scenes of two films, 0.6 s or more, and the shortest one was 0.6 s long.
+
 On top of a frame-rate conversion the same search runs on the dub with its tempo corrected: it is read at the converted speed and its MFCC frames are stretched back, as the analysis windows do.
 
 How well it does: on the synthetic corpus, both ways, every real jump point falls inside the reported span, and most are within 0.05 s of the point. On a real episode with five pauses added to the reference, the points land within 0.5 s of where they should be (checked on the spectrograms), three of them right on it.

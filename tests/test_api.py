@@ -381,6 +381,7 @@ class TestRun:
         monkeypatch.setattr(api, "measure", fake_measure)
         monkeypatch.setattr(api, "locate_steps", locate)
         monkeypatch.setattr(api, "_Files", lambda ref, dub, ratio=1.0: ratio)
+        monkeypatch.setattr(api, "needs_patch", lambda files, step: False)
 
         async def edges_match(files, edge, delay_ms):
             return True, (0.0, 20.0)
@@ -404,6 +405,18 @@ class TestRun:
             api, "silent_dub_sound",
             lambda files, *args: self.silent_dub_calls.append(args) or [],
         )
+
+    @pytest.mark.asyncio
+    async def test_a_jump_says_whether_it_is_a_scene(self, monkeypatch):
+        async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
+            return [dict(s, ref_sec=200.0, dub_sec=200.0) for s in progressive["steps"]]
+
+        self._patch(monkeypatch, self._STEPPED, locate)
+        monkeypatch.setattr(api, "needs_patch", lambda files, step: step["jump_ms"] == 2000)
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert [step["patch"] for step in result.progressive["steps"]] == [True]
 
     @pytest.mark.asyncio
     async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(

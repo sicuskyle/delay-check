@@ -20,6 +20,7 @@ from pathlib import Path
 from delay_check.api import analyze, Verdict
 from delay_check.commons import set_console_output
 from delay_check.drift import KNOWN_CONVERSIONS
+from delay_check.patches import list_patches
 from delay_check.utils import (
     initialize, check_file, FileValidationError, AudioProcessingError
 )
@@ -118,6 +119,14 @@ def run_case(case: dict) -> tuple[str, str]:
     if doubt is not None and doubt != (result.jumps_doubt is not None):
         return "FAIL", f"expected doubtful jumps {doubt}, got {found}"
 
+    # Likewise for the jumps that are scenes only the reference has.
+    patches = [patch["jump"] for patch in list_patches(result)]
+    if patches:
+        found += f", {len(patches)} patches"
+    expected_patches = case.get("patches")
+    if expected_patches is not None and len(patches) != expected_patches:
+        return "FAIL", f"expected {expected_patches} patches, got jumps {patches}, {found}"
+
     # Likewise for stretches whose content differs.
     if result.differing:
         found += ", differing " + ", ".join(
@@ -194,10 +203,10 @@ def swapped(case: dict) -> dict:
       (times the ratio, with a conversion) plus the delay before it (the
       start delay and the jumps before);
     - the drift percent is left out (measured against the other file, its
-      value changes slightly), and so are the notes on the
-      edges: content on only one side (a recap) is an intro that does not
-      match, or sound the dub lacks, one way and plain extra content the
-      other.
+      value changes slightly), and so are the notes on the edges and the
+      number of patches: content on only one side (a recap, a scene) is an
+      intro that does not match, sound the dub lacks or a patch one way, and
+      plain extra content the other.
     """
     mirror = dict(case)
     mirror["name"] = f"{case['name']} (swapped)"
@@ -229,7 +238,7 @@ def swapped(case: dict) -> dict:
         mirror.pop("step_positions_dub_sec", None)
     for key in (
         "drift_percent", "unmatched_edges", "doubtful_jumps", "uncovered", "leftover",
-        "silent_dub", "both_ways",
+        "silent_dub", "patches", "both_ways",
     ):
         mirror.pop(key, None)
     return mirror

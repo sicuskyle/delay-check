@@ -57,6 +57,15 @@ class TestBuild:
             {"action": "cut", "at_sec": 1870.5, "amount_ms": 480, "span_sec": [1869.9, 1871.2]},
         ]
 
+    def test_a_scene_says_what_to_take_from_the_reference(self, tmp_path):
+        scene = dict(_LOCATED, patch=True)
+        plan = build_plan(_progressive(_LOCATED, scene), *_files(tmp_path))
+        assert "patch_ref_sec" not in plan["jumps"][0]
+        assert plan["jumps"][1]["patch_ref_sec"] == [515.574, 517.579]
+        [note] = plan["notes"]
+        assert note.startswith("1 of the 2 jumps (#2) is a scene the dub lacks")
+        assert "only puts silence there" in note
+
     def test_what_to_mute_in_the_original_dub(self, tmp_path):
         leftover = [{"edge": "start", "start_sec": 0.0, "end_sec": 0.993,
                      "dub_start_sec": 5.0294, "dub_end_sec": 6.0221}]

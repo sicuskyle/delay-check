@@ -11,7 +11,8 @@ a JSON file:
       "dub": {"file": "dub.eac3"},
       "delay_ms": 1685,
       "jumps": [{"action": "insert", "at_sec": 513.889, "amount_ms": 2005,
-                 "span_sec": [512.1, 515.3]}],
+                 "span_sec": [512.1, 515.3],
+                 "patch_ref_sec": [515.574, 517.579]}],
       "mutes": [{"edge": "end", "start_sec": 2701.02, "end_sec": 2702.4}],
       "notes": ["..."]
     }
@@ -23,7 +24,10 @@ delay-sync takes them:
   silence at the start, negative cuts the start).
 - jumps, in order: each one inserts or cuts amount_ms at at_sec, the best
   guess by alignment; span_sec is the stretch it can be anywhere in, for
-  delay-sync to find the quietest place inside it.
+  delay-sync to find the quietest place inside it. patch_ref_sec is only
+  there when the dub lacks a scene and not a pause: what the reference has
+  in that place, with sound. The plan only puts silence there; the scene has
+  to be taken from the reference by hand (see patches.py).
 - mutes: the sound the dub has where the reference is still silent, before
   its first sound or after its last (see AnalysisResult.leftover).
 - reference.length_sec: how long the reference's audio track lasts, for
@@ -44,6 +48,7 @@ from delay_check import __version__
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import hard_to_notice
+from delay_check.patches import describe_patches, list_patches
 from delay_check.utils import ms_to_timestamp, sec_to_ms
 
 PLAN_FORMAT = "delay-sync"
@@ -89,6 +94,10 @@ def _notes(result: AnalysisResult) -> list[str]:
     """What the analysis pointed out that the plan does not fix. Times are
     in the reference."""
     notes = []
+    patches = describe_patches(result)
+    if patches is not None:
+        notes.append(f"{patches[0].upper()}{patches[1:]}: this plan only puts silence there. "
+                     "Take each one from the reference by hand (patch_ref_sec).")
     for edge in result.unmatched_edges:
         part = "intro" if edge["edge"] == "start" else "ending"
         notes.append(f"The {part} ({_span(edge)} in the reference) does not match: "
@@ -134,14 +143,19 @@ def build_plan(result: AnalysisResult, ref_file: FileInfo, dub_file: FileInfo) -
         delay_ms = result.median_delay_ms
     else:
         delay_ms = result.progressive["start_delay_ms"]
-        for step in result.progressive["steps"]:
+        patches = {patch["jump"]: patch for patch in list_patches(result)}
+        for number, step in enumerate(result.progressive["steps"], start=1):
             first, last = step["span_dub_sec"]
-            jumps.append({
+            jump = {
                 "action": step["action"],
                 "at_sec": _sec(step["dub_sec"]),
                 "amount_ms": int(round(abs(step["jump_ms"]))),
                 "span_sec": [_sec(max(first, 0.0)), _sec(last)],
-            })
+            }
+            if number in patches:
+                patch = patches[number]
+                jump["patch_ref_sec"] = [_sec(patch["from_sec"]), _sec(patch["to_sec"])]
+            jumps.append(jump)
 
     return {
         "plan": PLAN_FORMAT,

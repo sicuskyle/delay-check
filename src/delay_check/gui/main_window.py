@@ -12,6 +12,7 @@ from delay_check.config import get_config, ConfigError
 from delay_check.fileinfo import FileInfo
 from delay_check.gui.summary import describe, DETECTED, NOT_CONSTANT
 from delay_check.gui.worker import AnalysisWorker
+from delay_check.patches import list_patches, patch_paths, write_patches
 from delay_check.plan import PlanError, build_plan, default_plan_path, why_no_plan, write_plan
 from delay_check.utils import (
     AudioProcessingError, clear_cache, discard_samples, format_audio_track,
@@ -180,6 +181,9 @@ def _analyzed_file(path: Path, filetype: str, track_number: int) -> FileInfo:
     return info
 
 
+_PATCHES_TIP = "The scenes to take from the reference and where they go, as labels for Audacity"
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -241,6 +245,11 @@ class MainWindow(QMainWindow):
         self._export_plan.setEnabled(False)
         self._export_plan.clicked.connect(self._on_export_plan)
         run.addWidget(self._export_plan)
+        self._export_patches = QPushButton("Export patches...")
+        self._export_patches.setToolTip(_PATCHES_TIP)
+        self._export_patches.setEnabled(False)
+        self._export_patches.clicked.connect(self._on_export_patches)
+        run.addWidget(self._export_patches)
 
         self._headline = QLabel()
         font = self._headline.font()
@@ -346,6 +355,7 @@ class MainWindow(QMainWindow):
         self._analyzed = None
         self._show_details.setEnabled(False)
         self._export_plan.setEnabled(False)
+        self._export_patches.setEnabled(False)
 
     def _open_details(self):
         # Imported on first use: pyqtgraph is only needed for this window.
@@ -375,6 +385,26 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could not write the plan", str(e))
             return
         self._status.setText(f"Plan written: {path.name}")
+
+    def _on_export_patches(self):
+        _, dub = self._analyzed
+        folder = QFileDialog.getExistingDirectory(
+            self, "Folder for the patches", str(dub.path.parent),
+        )
+        if not folder:
+            return
+        paths = patch_paths(dub, Path(folder))
+        existing = [path.name for path in paths if path.exists()]
+        if existing and QMessageBox.question(
+            self, "Replace the files?", "Already there:\n" + "\n".join(existing),
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            write_patches(self._result, paths)
+        except OSError as e:
+            QMessageBox.warning(self, "Could not write the patches", str(e))
+            return
+        self._status.setText(f"Patches written: {len(paths)} files")
 
     def _start(self):
         self._release_result()
@@ -422,6 +452,12 @@ class MainWindow(QMainWindow):
         self._export_plan.setToolTip(
             "What delay-sync has to do to the dub, as a file it applies"
             if no_plan is None else f"No plan: {no_plan}."
+        )
+        has_patches = bool(list_patches(result))
+        self._export_patches.setEnabled(has_patches)
+        self._export_patches.setToolTip(
+            _PATCHES_TIP if has_patches
+            else "No patches: no jump is a scene only the reference has."
         )
         summary = describe(result)
         self._headline.setText(summary.headline)

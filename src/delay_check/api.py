@@ -17,7 +17,8 @@ from delay_check.drift import (
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
     SCENE_JUMP_MS, _Files, edge_matches, jumps_out_of_order, leftover_sound,
-    locate_steps, silent_dub_sound, sweep_between_jumps, sweep_content, uncovered_sound,
+    locate_steps, needs_patch, silent_dub_sound, sweep_between_jumps, sweep_content,
+    uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -77,6 +78,8 @@ class AnalysisResult:
     # Delays of the windows that measured something real (see mark_reliable).
     correlated_delays: list[int] = field(default_factory=list)
     drift: dict | None = None
+    # A located jump also says whether it is a scene only the reference has
+    # ("patch"; see localization.needs_patch and patches.py).
     progressive: dict | None = None
     confidence_percent: float | None = None
     out_of_sync: list[dict] = field(default_factory=list)
@@ -601,6 +604,9 @@ async def run(
                 ref_sample, dub_sample, result.progressive, should_stop=should_stop,
                 ratio=ratio,
             )
+            files = _Files(ref_sample, dub_sample, ratio)
+            for step in result.progressive["steps"]:
+                step["patch"] = needs_patch(files, step)
         except AudioProcessingError as e:
             # The verdict stands without the exact points; the steps keep
             # their window brackets.

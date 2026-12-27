@@ -7,7 +7,7 @@ import soundfile as sf
 from delay_check import localization
 from delay_check.localization import (
     _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_step, locate_steps, silent_dub_sound, split_step,
+    leftover_sound, locate_step, locate_steps, needs_patch, silent_dub_sound, split_step,
     sweep_between_jumps, sweep_content, switch_scores,
     switch_span, uncovered_sound, uninformative_span,
 )
@@ -529,6 +529,49 @@ class TestUncoveredSound:
         files = self._files(tmp_path, programme, dub)
 
         assert uncovered_sound(files, 0.0, 2000.0) == []
+
+
+class TestNeedsPatch:
+    """What the dub lacks at 30 s: a pause (silence is right) or a scene."""
+
+    @staticmethod
+    def _files(tmp_path, missing):
+        around = _programme(30.0, seed=3)
+        path = tmp_path / "ref.wav"
+        sf.write(path, np.concatenate([around, missing, around]), SR)
+        return _Files(path, path)
+
+    @staticmethod
+    def _step(length, first=30.0, last=30.0, at=30.0):
+        return {"jump_ms": length * 1000, "ref_sec": at, "span_ref_sec": (first, last)}
+
+    def test_a_scene_does(self, tmp_path):
+        files = self._files(tmp_path, _programme(8.0, seed=4))
+        assert needs_patch(files, self._step(8.0)) is True
+
+    def test_silence_does_not(self, tmp_path):
+        files = self._files(tmp_path, np.zeros(2 * SR, dtype=np.float32))
+        assert needs_patch(files, self._step(2.0)) is False
+
+    def test_a_pause_placed_late_in_its_span_does_not(self, tmp_path):
+        # From the point given on there is 0.8 s of the next scene, but the
+        # span reaches back to where the pause starts.
+        files = self._files(tmp_path, np.zeros(2 * SR, dtype=np.float32))
+        assert needs_patch(files, self._step(2.0, first=30.0, last=30.9, at=30.8)) is False
+
+    def test_ambience_under_the_silence_level_does_not(self, tmp_path):
+        noise = np.random.default_rng(5).normal(0, 10 ** (-65 / 20), 2 * SR)
+        files = self._files(tmp_path, noise.astype(np.float32))
+        assert needs_patch(files, self._step(2.0)) is False
+
+    def test_the_shortest_that_counts(self, tmp_path):
+        files = self._files(tmp_path, _programme(0.7, seed=4))
+        assert needs_patch(files, self._step(0.7)) is True
+        assert needs_patch(files, self._step(0.4)) is False
+
+    def test_what_only_the_dub_has_does_not(self, tmp_path):
+        files = self._files(tmp_path, _programme(8.0, seed=4))
+        assert needs_patch(files, self._step(-8.0)) is False
 
 
 class TestLeftoverSound:

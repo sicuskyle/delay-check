@@ -36,12 +36,14 @@ _PROGRESSIVE = {
 _SEGMENTS = [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
 
 
-def _patch_pipeline(monkeypatch, verdict=Verdict.CONSTANT, plan=None, **fields):
+def _patch_pipeline(
+    monkeypatch, verdict=Verdict.CONSTANT, plan=None, patches=None, **fields,
+):
     """Patches every delay_check() collaborator except the printing under
     test: the analysis "finds" an AnalysisResult with the given verdict, so
     each outcome can be exercised without real files, ffmpeg or correlation.
     """
-    monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv", plan))
+    monkeypatch.setattr(cli, "initargs", lambda: ("ref.mkv", "dub.mkv", plan, patches))
     monkeypatch.setattr(
         cli, "get_file_data",
         lambda ref, dub: (_FakeFileInfo("ref.mkv"), _FakeFileInfo("dub.mkv")),
@@ -238,6 +240,44 @@ class TestDelayCheckOutcomes:
         assert "Plan written" in capsys.readouterr().out
 
     @pytest.mark.asyncio
+    async def test_scenes_only_the_reference_has_are_listed_and_written(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        step = dict(
+            _PROGRESSIVE["steps"][0], ref_sec=90.0, dub_sec=89.0, action="insert", patch=True,
+            span_ref_sec=(89.9, 90.1), span_dub_sec=(88.9, 89.1),
+        )
+        _patch_pipeline(
+            monkeypatch, Verdict.PROGRESSIVE, patches=str(tmp_path),
+            progressive={"start_delay_ms": 1000, "total_jump_ms": 2000.0, "steps": [step]},
+        )
+        monkeypatch.setattr(
+            cli, "get_file_data",
+            lambda ref, dub: (FileInfo(tmp_path / "ref.dts", "reference", tmp_path),
+                              FileInfo(tmp_path / "dub.eac3", "dubbed", tmp_path)),
+        )
+
+        await cli.delay_check()
+
+        out = capsys.readouterr().out
+        assert "insert 2000 ms of the reference (00:01:30.000 - 00:01:32.000)" in out
+        assert "the jump is a scene the dub lacks" in out
+        written = (tmp_path / "dub_patches_reference.txt").read_text(encoding="utf-8")
+        assert written.startswith("90.000000\t92.000000\tPatch 1:")
+        assert (tmp_path / "dub_patches_dub.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_no_patches_when_every_jump_is_a_pause(self, monkeypatch, capsys, tmp_path):
+        _patch_pipeline(
+            monkeypatch, Verdict.PROGRESSIVE, patches=str(tmp_path), progressive=_PROGRESSIVE,
+        )
+
+        await cli.delay_check()
+
+        assert "No patches" in capsys.readouterr().out
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
     async def test_no_plan_for_a_drift(self, monkeypatch, capsys, tmp_path):
         _patch_pipeline(monkeypatch, Verdict.DRIFT, plan=str(tmp_path / "p.json"), drift=_DRIFT)
 
@@ -356,7 +396,7 @@ class TestInitargs:
         ref.touch()
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub)])
-        assert initargs() == (str(ref), str(dub), None)
+        assert initargs() == (str(ref), str(dub), None, None)
 
     @pytest.mark.parametrize("extra, plan", [
         (["--plan"], ""), (["--plan", "out.json"], "out.json"), (["--plan=out.json"], "out.json"),
@@ -367,7 +407,21 @@ class TestInitargs:
         ref.touch()
         dub.touch()
         monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub), *extra])
-        assert initargs() == (str(ref), str(dub), plan)
+        assert initargs() == (str(ref), str(dub), plan, None)
+
+    def test_patches_alone_or_with_a_folder(self, monkeypatch, tmp_path, capsys):
+        ref = tmp_path / "ref.wav"
+        dub = tmp_path / "dub.wav"
+        ref.touch()
+        dub.touch()
+        files = ["delay-check", str(ref), str(dub)]
+        for extra, folder in ([], ""), ([str(tmp_path)], str(tmp_path)):
+            monkeypatch.setattr("sys.argv", [*files, "--patches", *extra])
+            assert initargs() == (str(ref), str(dub), None, folder)
+        monkeypatch.setattr("sys.argv", [*files, "--patches", str(tmp_path / "missing")])
+        with pytest.raises(SystemExit):
+            initargs()
+        assert "does not exist" in capsys.readouterr().err
 
 
 class TestClearCacheFlag:

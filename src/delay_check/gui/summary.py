@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.drift import describe_start, describe_step
 from delay_check.localization import hard_to_notice
+from delay_check.patches import describe_patches
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
 
@@ -120,6 +121,16 @@ def _jumps_doubt_lines(result: AnalysisResult) -> list[str]:
     ]
 
 
+def _patch_lines(result: AnalysisResult) -> list[str]:
+    patches = describe_patches(result)
+    if patches is None:
+        return []
+    return [
+        f"{patches[0].upper()}{patches[1:]}: silence would leave them mute. Take each one from "
+        "the reference, at the times given with the jump."
+    ]
+
+
 def _differing_lines(result: AnalysisResult) -> list[str]:
     if result.differing and result.verdict is Verdict.PROGRESSIVE:
         spans = ", ".join(
@@ -190,8 +201,8 @@ def _silent_dub_lines(result: AnalysisResult) -> list[str]:
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
-        _jumps_doubt_lines(result) + _isolated_lines(result) + _edge_lines(result)
-        + _differing_lines(result)
+        _jumps_doubt_lines(result) + _patch_lines(result) + _isolated_lines(result)
+        + _edge_lines(result) + _differing_lines(result)
         + _shifted_lines(result) + _uncovered_lines(result) + _leftover_lines(result)
         + _silent_dub_lines(result)
     )

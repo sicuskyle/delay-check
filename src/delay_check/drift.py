@@ -213,7 +213,9 @@ def describe_step(step: dict) -> str:
     and where. From then on the dub runs in step with the reference up to
     the jump, so the point is given in reference time, with where it is in
     the original dub after it. Each comes with the span the jump can be
-    anywhere in: the point is only the best guess within it. Without a
+    anywhere in: the point is only the best guess within it. When what the
+    dub lacks is a scene and not a pause ("patch"), the stretch of the
+    reference to take is given instead of silence. Without a
     located point, the two windows the jump is between.
     """
     jump = step["jump_ms"]
@@ -223,7 +225,12 @@ def describe_step(step: dict) -> str:
             f"{_ts(step['after_time_sec'])} "
             f"({step['before_delay_ms']:.0f} -> {step['after_delay_ms']:.0f} ms)"
         )
-    if step["action"] == "insert":
+    if step.get("patch"):
+        what = (
+            f"insert {abs(jump):.0f} ms of the reference "
+            f"({_ts(step['ref_sec'])} - {_ts(step['ref_sec'] + jump / 1000)})"
+        )
+    elif step["action"] == "insert":
         what = f"insert {abs(jump):.0f} ms of silence"
     else:
         what = f"cut {abs(jump):.0f} ms"
@@ -246,8 +253,9 @@ def print_progressive_delay(progressive: dict) -> None:
     print(" ###   (a global tempo change will not correct this)")
     print(
         " ### A positive jump means the dub lacks something the reference\n"
-        " ### has (insert silence there); a negative one means the dub has\n"
-        " ### extra content (cut it there). Times are in the reference,\n"
+        " ### has (insert silence there, or that stretch of the reference\n"
+        " ### when it has sound); a negative one means the dub has extra\n"
+        " ### content (cut it there). Times are in the reference,\n"
         " ### where each point lands once the fixes before it are applied;\n"
         " ### the jump can be anywhere in the span given with each point."
     )

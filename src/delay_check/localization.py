@@ -74,6 +74,13 @@ SILENT_DBFS = -55.0
 # is at least this much louder (dB).
 SILENCE_CONTRAST_DB = 15.0
 
+# Where the dub lacks something it is either a pause, and silence goes there,
+# or a scene, whose sound only the reference has. It is a scene when what is
+# missing has at least this much sound (s, above SILENT_DBFS) wherever in its
+# span the jump is. Observed: 0.1 s at most in the 31 pauses of six episodes,
+# 0.6 s or more in the 30 scenes of two films, the shortest 0.6 s long.
+PATCH_MIN_SOUND_SEC = 0.5
+
 # Added to each side of a span (s), about one AC3 frame and a half: on a
 # real episode, where an editor placed a cut by its levels fell up to 24 ms
 # outside the span found by alignment.
@@ -329,6 +336,29 @@ def uncovered_sound(
             "end_sec": min(first + (loud[-1] + 1) * frame_sec, last),
         })
     return found
+
+
+def needs_patch(files: _Files, step: dict) -> bool:
+    """Whether a located jump is a scene the dub lacks: the reference has
+    sound in what is missing, so silence would leave it mute and it has to
+    be taken from the reference. Not when it is only a pause, nor when it is
+    the dub that has more (that is cut).
+
+    Any point of the span fits equally well, so what is missing is taken
+    from the one that leaves the least sound in it: around a pause, the
+    others would take in the end of one scene or the start of the next.
+    """
+    length = step["jump_ms"] / 1000
+    if length < PATCH_MIN_SOUND_SEC:
+        return False
+    first = min(step["span_ref_sec"][0], step["ref_sec"])
+    last = max(step["span_ref_sec"][1], step["ref_sec"])
+    frame_sec = files.hop / files.sr
+    loud = _levels(files.ref_audio(first, last - first + length), files.hop) >= SILENT_DBFS
+    frames = min(int(round(length / frame_sec)), len(loud))
+    before = np.r_[0, np.cumsum(loud)]
+    least = (before[frames:] - before[:len(before) - frames]).min()
+    return bool(least * frame_sec >= PATCH_MIN_SOUND_SEC)
 
 
 def _loud_frames(audio: np.ndarray, hop: int, floor_dbfs: float = SILENT_DBFS) -> np.ndarray:

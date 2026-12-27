@@ -14,6 +14,7 @@ Give it a reference track and a dubbed track (audio files, or videos with severa
 - **Whole-file check**: measures the delay across the file (at least 8 windows, at most 5 minutes apart), so a delay that changes partway is not missed
 - **Large offsets**: finds recaps, logos or removed intros that move everything after them by up to ~4 minutes
 - **Jump points**: for a stepped delay, gives the start delay and, for each jump, how much to insert or cut and where, to the frame when there is shared sound around it
+- **Scenes to patch**: tells a pause from a scene only the reference has, and lists what to take from the reference and where it goes, as labels for Audacity
 - **Intros, endings and replaced content**: points out an intro, an ending or (with a constant delay) a stretch in the middle whose content differs between the files
 - **Odd windows pointed out**: a single window slightly off (a stretch with only dialogue) is reported for review instead of breaking a constant delay
 - **Symmetric**: swapping reference and dubbed gives the mirrored answer
@@ -78,9 +79,13 @@ delay-check original.mkv dubbed.mkv
 # Also write a plan for delay-sync: dubbed.json, next to the dub
 delay-check original.dts dubbed.eac3 --plan
 delay-check original.dts dubbed.eac3 --plan plans/episode.json
+
+# Also write the scenes to take from the reference, next to the dub or in a folder
+delay-check extended.dts theatrical.dub.ac3 --patches
+delay-check extended.dts theatrical.dub.ac3 --patches labels/
 ```
 
-See [Plan for delay-sync](#plan-for-delay-sync) for what the plan holds.
+See [Plan for delay-sync](#plan-for-delay-sync) and [Scenes only the reference has](#scenes-only-the-reference-has) for what they hold.
 
 ### Graphical interface
 
@@ -98,7 +103,7 @@ Pick or drag in the reference and dubbed files, choose the audio track if a file
 
 The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
 
-After a constant or progressive delay, **Export plan...** writes the [plan for delay-sync](#plan-for-delay-sync), next to the dub with its name unless you pick another place. For any other verdict it stays disabled, and its tooltip says why.
+After a constant or progressive delay, **Export plan...** writes the [plan for delay-sync](#plan-for-delay-sync), next to the dub with its name unless you pick another place. For any other verdict it stays disabled, and its tooltip says why. **Export patches...** writes the [scenes to take from the reference](#scenes-only-the-reference-has), when there are any.
 
 After an analysis, **Details...** opens a separate window. At the top, the **Whole audio** section has its own one-row list (span, constant delay, confidence and correlated windows) and compares the two complete files; below it is the list of analyzed windows (start, end, delay, score, whether it counts as correlated and whether it was retried), and selecting one compares just that window. Either way the waveforms appear at the bottom, reference above dubbed. **Compare as is** shows them as they are in the files and **Compare with measured delay** shifts the dubbed audio by the delay: the window's own for a window, the constant delay for the whole audio (not offered when no constant delay was found). Scroll to zoom and drag to move; both waveforms move together.
 
@@ -176,7 +181,7 @@ The result gives the delay the file starts with and where to fix each jump, in o
 
 - **Start** is applied first, like a constant delay.
 - Each jump is given in **reference time**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands. Where it is in the untouched dub follows in brackets. If you edit the untouched dub instead, work from the last jump to the first.
-- A positive jump means the dub lacks something the reference has (insert silence there); a negative one means the dub has extra content (cut it there).
+- A positive jump means the dub lacks something the reference has (insert silence there, or [the scene](#scenes-only-the-reference-has) when it is one); a negative one means the dub has extra content (cut it there).
 - Each point comes with the **span** the jump can be anywhere in. Inside a pause there is nothing to align, so any point of it fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
 
 When a jump is as long as a scene, the parts between jumps are checked too. What still does not match is listed:
@@ -194,6 +199,27 @@ Two cuts of a film can have more changes than the tool can tell apart. When the 
  Note: do not apply these jumps as they are: two of the jumps contradict each other, so at least one is wrong.
  The files may be different cuts (a Director's Cut, an extended version).
 ```
+
+### Scenes only the reference has
+
+Where the dub lacks a pause, silence is what goes there. Where it lacks a scene, silence would leave it mute: that part has to be taken from the reference. It counts as a scene when the reference has at least 0.5 s of sound (above -55 dBFS) in what is missing. The jump then gives that stretch instead of silence, and a note sums them up:
+
+```
+    #1: insert 37202 ms of the reference (00:09:30.773 - 00:10:07.975) at 00:09:30.773, anywhere from 00:09:30.445 to 00:09:31.508 (original dub: 00:09:31.796, from 00:09:31.468 to 00:09:32.531)
+
+ Note: all 17 jumps are scenes the dub lacks and the reference has with sound, 00:05:08.118 in all.
+ Silence would leave them mute: take each one from the reference, at the times
+ given with the jump. --patches writes them as labels for Audacity.
+```
+
+`--patches` writes two label files (File > Import > Labels in Audacity), one for each audio:
+
+- `dubbed_patches_reference.txt`: the stretch to take from the reference for each patch;
+- `dubbed_patches_dub.txt`: where each one goes in the untouched dub, and the span that point can be anywhere in. Moving the point inside it moves the stretch to take by as much.
+
+Every time of the dub is in the file as it is, so put them in from the last one to the first, and apply the start delay at the end. Two theatrical cuts patched like that, with 17 and 13 scenes, came out as a constant delay of 1 and 0 ms with nothing that differs.
+
+The [plan](#plan-for-delay-sync) of such a dub still puts silence there, and says so. Once applied everything is in the reference's time, so each scene goes at the same time it has in the reference. What only the dub has is cut, and what it lacks before its first moment or after its last gets [its own note](#intros-and-endings).
 
 ### Intros and endings
 
@@ -279,7 +305,7 @@ With a constant delay, a window that measured up to 250 ms off while the windows
 delay-sync, a separate tool, applies what this tool finds without re-encoding the dub. With `--plan` (or **Export plan...** in the GUI) the result is also written as a plan it applies in one go, `delay-sync dubbed.eac3 --plan dubbed.json`:
 
 - the **delay** to apply first;
-- each **jump**, in order: insert or cut, how much, the best point and the **span** it can be anywhere in, for delay-sync to find the quietest place inside it;
+- each **jump**, in order: insert or cut, how much, the best point and the **span** it can be anywhere in, for delay-sync to find the quietest place inside it. When it is a [scene](#scenes-only-the-reference-has), also what the reference has there (`patch_ref_sec`): delay-sync only puts silence;
 - what to **mute**: the sound the dub has left over where the reference is still silent (see above);
 - how long the **reference's audio track** lasts, so the dub ends there once everything else is done. It is the length of the extracted sample, which is the whole track decoded: the header of a raw AAC stream only estimates it from the bitrate, and raw DTS and FLAC streams have none;
 - **notes**: what the analysis pointed out that the plan does not fix (content that differs, sound only the reference has, a window slightly off), to check by hand.
