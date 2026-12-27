@@ -35,10 +35,19 @@ CANDIDATE_RATIOS = {
 # Positions (fraction of the file) of the probe windows.
 PROBE_POSITIONS = (0.2, 0.5, 0.8)
 
+# More places to look at when a conversion seems to win at those three. With
+# minutes of scenes missing the unconverted dub is out of reach at most of
+# them, and music at another speed can win by chance: it did in 4 of 52 tries
+# on two such films, and in none over the twelve places.
+MORE_POSITIONS = (0.05, 0.13, 0.28, 0.36, 0.43, 0.58, 0.66, 0.73, 0.9)
+
 # A conversion is only applied when its median probe score beats the
-# unconverted one by this factor. Observed: about 4x for a real conversion;
-# never above 1.3x for an unconverted pair or unrelated audio.
+# unconverted one by this factor. Observed: 1.7x to 4x for a real conversion.
 MIN_SCORE_GAIN = 1.5
+
+# Where the wide probes look: in the first half of the file, since every scene
+# only one of them has moves the rest further away, out of their reach.
+WIDE_POSITIONS = (0.13, 0.28, 0.43)
 
 # A wide probe reads minutes of dub: fewer at a time, to keep memory down.
 WIDE_PROBE_WORKERS = 2
@@ -106,42 +115,52 @@ async def detect_speed_ratio(
     echo("Checking for a frame-rate conversion (23.976 / 24 / 25 fps)...")
     # Every probe of every candidate is independent: they all run in threads.
     candidates = {"1": 1.0, **CANDIDATE_RATIOS}
-    jobs = [(label, position) for label in candidates for position in PROBE_POSITIONS]
-    probe_scores = await run_in_threads(
-        lambda job: _probe_score(
-            ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
-            candidates[job[0]], max_sec, job[1],
-        ),
-        jobs, should_stop,
-    )
-    scores = {
-        label: statistics.median(
-            score for (job_label, _), score in zip(jobs, probe_scores) if job_label == label
-        )
-        for label in candidates
-    }
+    probe_scores = {label: [] for label in candidates}
 
+    async def probe(labels, positions) -> dict[str, float]:
+        """The median score of each of labels, over every place so far."""
+        jobs = [(label, position) for label in labels for position in positions]
+        for (label, _), score in zip(jobs, await run_in_threads(
+            lambda job: _probe_score(
+                ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
+                candidates[job[0]], max_sec, job[1],
+            ),
+            jobs, should_stop,
+        )):
+            probe_scores[label].append(score)
+        return {label: statistics.median(probe_scores[label]) for label in labels}
+
+    def confirmed(label: str) -> str | None:
+        """label, or None when it no longer beats the unconverted dub."""
+        return choose_ratio(
+            {"1": scores["1"], label: scores[label]}, config.confidence_threshold
+        )
+
+    scores = await probe(candidates, PROBE_POSITIONS)
     label = choose_ratio(scores, config.confidence_threshold)
     if label is not None:
-        # The probes read both files at the same place. When a recap only one
-        # has moves the rest by most of a window, the unconverted read barely
-        # overlaps, and stretching the dub can bring the content closer and
-        # win without there being a conversion. So the unconverted dub gets a
-        # second chance wherever its content is, and the conversion too when
-        # it no longer wins clearly.
+        scores.update(await probe(("1", label), MORE_POSITIONS))
+        label = confirmed(label)
+    if label is not None:
+        # The probes read both files at the same place. When a recap or scenes
+        # only one has move the rest by most of a window, the unconverted read
+        # barely overlaps, and stretching the dub can bring the content closer
+        # and win without there being a conversion. So the unconverted dub
+        # gets a second chance wherever its content is, and the conversion too
+        # when it no longer wins clearly.
         async def wide(name: str) -> float:
             return statistics.median(await run_in_threads(
                 lambda position: _wide_probe_score(
                     ref_sample, dub_sample, ref_duration_sec, dub_duration_sec,
                     candidates[name], max_sec, position,
                 ),
-                PROBE_POSITIONS, should_stop, workers=WIDE_PROBE_WORKERS,
+                WIDE_POSITIONS, should_stop, workers=WIDE_PROBE_WORKERS,
             ))
 
         scores["1"] = max(scores["1"], await wide("1"))
         if scores[label] < scores["1"] * MIN_SCORE_GAIN:
             scores[label] = max(scores[label], await wide(label))
-        label = choose_ratio(scores, config.confidence_threshold)
+        label = confirmed(label)
     if label is None:
         echo("    No frame-rate conversion found")
         return {"ratio": 1.0, "label": None, "scores": scores}

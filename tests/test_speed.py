@@ -105,6 +105,67 @@ class TestDetectSpeedRatio:
         assert searched == []
 
 
+class TestDetectSpeedRatioWithScenesMissing:
+    """One file lacks minutes of scenes: the unconverted dub is out of reach
+    at most of the places probed."""
+
+    def _patch(self, monkeypatch, narrow, wide):
+        """narrow/wide: (label, position) -> score; returns the probes made."""
+        made = []
+
+        def scored(name, table):
+            def score(ref, dub, ref_sec, dub_sec, ratio, max_sec, position):
+                label = next((k for k, r in CANDIDATE_RATIOS.items() if r == ratio), "1")
+                made.append((name, label, position))
+                return table(label, position)
+            return score
+
+        monkeypatch.setattr(speed, "get_duration", lambda path: 2_500_000)
+        monkeypatch.setattr(speed, "_probe_score", scored("narrow", narrow))
+        monkeypatch.setattr(speed, "_wide_probe_score", scored("wide", wide))
+        return made
+
+    @pytest.mark.asyncio
+    async def test_music_that_wins_at_three_places_is_not_a_conversion(self, monkeypatch):
+        made = self._patch(
+            monkeypatch,
+            lambda label, position:
+                30.0 if label == "25/24" and position in speed.PROBE_POSITIONS else 10.0,
+            lambda label, position: 10.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+        assert "wide" not in {name for name, _, _ in made}
+
+    @pytest.mark.asyncio
+    async def test_the_unconverted_dub_is_looked_for_where_it_is_near(self, monkeypatch):
+        # Within reach of a wide search only in the first half of the file.
+        self._patch(
+            monkeypatch,
+            lambda label, position: 30.0 if label == "25/24" else 10.0,
+            lambda label, position: 50.0 if label == "1" and position < 0.5 else 10.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_conversion_is_still_seen(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            lambda label, position: 30.0 if label == "25/24" else 12.0,
+            lambda label, position: 17.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] == "25/24"
+
+    @pytest.mark.asyncio
+    async def test_no_more_places_without_a_suspected_conversion(self, monkeypatch):
+        made = self._patch(
+            monkeypatch,
+            lambda label, position: 50.0 if label == "1" else 15.0,
+            lambda label, position: 0.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+        assert {position for _, _, position in made} == set(speed.PROBE_POSITIONS)
+
+
 class TestMarkReliable:
     def test_high_score_is_reliable_on_its_own(self):
         segments = [{"Delay": 100, "Score": 50.0}, {"Delay": 9000, "Score": 5.0}]

@@ -18,7 +18,12 @@ A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower. T
 
 Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`.
 
-These probes read both files at the same place, so a recap of most of a minute that only one has leaves the unconverted read with almost nothing in common, and stretching the dub can bring the content closer and win without any conversion. When a conversion seems to win, the unconverted dub is therefore searched again up to 240 s to each side, and the conversion as well if it no longer wins clearly; it is applied only if it still passes. Pairs with no sign of a conversion skip this.
+These probes read both files at the same place, so a recap of most of a minute that only one has leaves the unconverted read with almost nothing in common, and stretching the dub can bring the content closer and win without any conversion. So do minutes of missing scenes, and there music at another speed can win by chance. When a conversion seems to win, it has to win twice more:
+
+- over nine more places, against the unconverted read (the median of the twelve);
+- against the unconverted dub searched up to 240 s to each side, at three places in the first half of the file, since every missing scene moves the rest further out of reach. The conversion is searched the same way if it no longer wins clearly.
+
+Moving the three places a little, two films with 13 and about 55 changes and no conversion showed one in 4 of 52 tries before the nine places were added, and in none since; real conversions still win by 1.7 times or more. Pairs with no sign of a conversion skip all this.
 
 Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
 
@@ -151,4 +156,4 @@ How many correlations an analysis runs, measured on real pairs:
 | drift | 46 min | 25 |
 | unrelated | 65 min | 35 (every window fails, so most are retried) |
 
-The frame-rate check is always 15 (five speeds, three windows each). The content sweep is about 85% of a constant analysis. The probes of the frame-rate check and of the content sweep are independent and run four at a time in threads (processes were slower: starting each one costs more than it saves).
+The frame-rate check is 15 (five speeds, three windows each), and 21 to 24 more when a conversion seems to win, about 1 s. The content sweep is about 85% of a constant analysis. The probes of the frame-rate check and of the content sweep are independent and run four at a time in threads (processes were slower: starting each one costs more than it saves).
