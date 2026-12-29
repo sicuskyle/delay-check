@@ -489,6 +489,76 @@ class TestLargeStartDelay:
         lost = [s["StartSec"] for s in results if s["Delay"] != true_ms(s["StartSec"])]
         assert lost == []
 
+    def _dub_without_the_start(self, monkeypatch, true_ms, differs=lambda ref_start: False):
+        """100 s of dub against 300 s of reference; true_ms(dub_sec) is its
+        delay there. A window correlates when read within 5 s of the right
+        place, or searching wide, and not before the dub starts."""
+        monkeypatch.setattr(windowing, "config", _FakeConfig())
+        monkeypatch.setattr(
+            windowing, "get_duration", lambda path: 300_000 if path.name == "ref.wav" else 100_000
+        )
+        self.reads = []
+
+        async def correlate(ref, dub, ref_start, dub_start, max_sec, ratio=1.0, margin_sec=0.0):
+            self.reads.append((ref_start, margin_sec))
+            fits = [
+                ms for ms in {true_ms(sec) for sec in range(100)}
+                if ref_start - ms / 1000 >= -5 and true_ms(max(ref_start - ms / 1000, 0)) == ms
+            ]
+            if not fits or differs(ref_start):
+                return 0, 1.0
+            lag_ms = fits[0] - (ref_start - dub_start) * 1000
+            return (lag_ms, 80.0) if abs(lag_ms) <= margin_sec * 2000 + 5000 else (0, 1.0)
+
+        monkeypatch.setattr(windowing, "_correlate_window", correlate)
+        monkeypatch.setattr(
+            windowing, "_window_delay_ms",
+            lambda ref_start, dub_start, lag_ms, max_sec, ratio=1.0:
+                int((ref_start - dub_start) * 1000 + lag_ms),
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_window_where_the_dub_starts(self, monkeypatch):
+        # It starts 26 s into the reference, and from its second 15 on it is
+        # 4 s later: the window at 45 s is already past that.
+        self._dub_without_the_start(monkeypatch, lambda sec: 26_000 if sec < 15 else 30_000)
+        progress = []
+
+        results = await segment_delays(
+            Path("ref.wav"), Path("dub.wav"), max_sec=10,
+            on_window=lambda index, total, segment: progress.append(segment["StartSec"]),
+        )
+
+        assert [(s["StartSec"], s["Delay"]) for s in results][:3] == [
+            (30.0, 26_000), (45.0, 30_000), (90.0, 30_000)
+        ]
+        assert results[-1]["EndSec"] == pytest.approx(130.0)
+        assert progress[:4] == [0.0, 45.0, 30.0, 90.0]
+
+    @pytest.mark.asyncio
+    async def test_a_dub_that_starts_with_something_else(self, monkeypatch):
+        # The window placed there still measures nothing: it is tried once,
+        # and stays, for the intro to be pointed out where it is.
+        self._dub_without_the_start(
+            monkeypatch, lambda sec: 30_000, differs=lambda ref_start: ref_start < 40
+        )
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
+        assert [s["StartSec"] for s in results][:2] == [30.0, 45.0]
+        assert results[0]["Score"] < 20
+
+    @pytest.mark.asyncio
+    async def test_no_window_is_added_at_the_start_without_need(self, monkeypatch):
+        # A first window that measures nothing with the dub already playing.
+        self._dub_without_the_start(
+            monkeypatch, lambda sec: 2_000, differs=lambda ref_start: ref_start < 40
+        )
+
+        results = await segment_delays(Path("ref.wav"), Path("dub.wav"), max_sec=10)
+
+        assert [s["StartSec"] for s in results] == [0.0, 45.0, 90.0]
+
     @pytest.mark.asyncio
     async def test_no_extra_window_for_a_small_delay(self, monkeypatch):
         self._patch(monkeypatch, [(4000, 80.0)] * 3, lengths=(110_000, 100_000))

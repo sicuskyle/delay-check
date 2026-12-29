@@ -885,6 +885,35 @@ class TestSplitStep:
 
         assert await split_step(files, step) == [step]
 
+    @staticmethod
+    def _probes(monkeypatch, delays_ms):
+        """Every probe reliable, measuring these delays in order."""
+        measured = dict(zip([50.0 + 20 * i for i in range(len(delays_ms))], delays_ms))
+        monkeypatch.setattr(
+            localization, "_measure", lambda files, center, low, high: (measured[center], 80.0)
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("delays_ms", [
+        # Dialogue measured 157 ms short of the delay after the jump...
+        [0, 6000, 6000, 5843, 6000, 5843, 6000, 6000],
+        # ... or off the delay before it.
+        [0, 0, 157, 0, 157, 0, 0, 6000],
+    ])
+    async def test_dialogue_a_little_off_one_delay_is_not_a_jump(self, monkeypatch, delays_ms):
+        self._probes(monkeypatch, delays_ms)
+        step = self._step(40.0, 200.0, 0.0, 6000.0)
+
+        assert await split_step(None, step) == [step]
+
+    @pytest.mark.asyncio
+    async def test_a_small_jump_next_to_a_large_one_is_split(self, monkeypatch):
+        self._probes(monkeypatch, [0, 0, 5843, 5843, 5843, 6000, 6000, 6000])
+
+        parts = await split_step(None, self._step(40.0, 200.0, 0.0, 6000.0))
+
+        assert [p["jump_ms"] for p in parts] == [5843, 157]
+
     @pytest.mark.asyncio
     async def test_a_split_jump_is_located_twice(self, tmp_path):
         programme = _programme(240.0)

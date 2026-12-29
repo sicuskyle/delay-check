@@ -1165,6 +1165,24 @@ async def _locate_all(files: _Files, step: dict, should_stop, depth: int) -> lis
     ]
 
 
+def _on_the_wrong_side(
+    probes: list[tuple[float, float]], group: list[tuple[float, float]],
+    before_ms: float, after_ms: float,
+) -> bool:
+    """Whether a group of probes that agree on a delay close to one of the
+    two around a jump is that delay measured a little off, as happens over
+    dialogue, and not a stretch between two jumps: the delay after a jump
+    already shows before the group, or the one before it still shows after.
+    probes and group are (center_sec, delay_ms), in order."""
+    own = group[0][1]
+    early = [c for c, d in probes if c < group[0][0] and abs(d - after_ms) <= SPLIT_AGREE_MS]
+    late = [c for c, d in probes if c > group[-1][0] and abs(d - before_ms) <= SPLIT_AGREE_MS]
+    return (
+        abs(after_ms - own) <= OFF_WINDOW_MAX_MS and len(early) >= OFF_WINDOW_MIN_PROBES
+        or abs(before_ms - own) <= OFF_WINDOW_MAX_MS and len(late) >= OFF_WINDOW_MIN_PROBES
+    )
+
+
 async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
     """The jump as one or more. Two jumps can fall between the same two
     windows, or around a window that measured nothing reliable (dialogue
@@ -1173,6 +1191,9 @@ async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
     least SPLIT_MIN_PROBES probes above the confidence threshold measure the
     same delay (within SPLIT_AGREE_MS) between the two, further than
     PROBE_TOLERANCE_MS from both, it is two jumps, and each is split again.
+
+    A group that only measured one of the two a little off does not count
+    (see _on_the_wrong_side).
 
     Only an intermediate delay between the two is looked for: a stretch
     that went beyond them would have shown in the windows as two jumps.
@@ -1188,13 +1209,18 @@ async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
         lambda center: _measure(files, center, small, large), centers, should_stop
     )
     threshold = get_config().confidence_threshold
+    probes = [
+        (center, delay) for center, (delay, score) in zip(centers, measured) if score >= threshold
+    ]
     between = [
-        (center, delay) for center, (delay, score) in zip(centers, measured)
-        if score >= threshold
-        and small + PROBE_TOLERANCE_MS < delay < large - PROBE_TOLERANCE_MS
+        (center, delay) for center, delay in probes
+        if small + PROBE_TOLERANCE_MS < delay < large - PROBE_TOLERANCE_MS
+    ]
+    groups = [
+        [(c, d) for c, d in between if abs(d - delay) <= SPLIT_AGREE_MS] for _, delay in between
     ]
     group = max(
-        ([(c, d) for c, d in between if abs(d - delay) <= SPLIT_AGREE_MS] for _, delay in between),
+        (g for g in groups if not _on_the_wrong_side(probes, g, delay_a, delay_b)),
         key=len, default=[],
     )
     if len(group) < SPLIT_MIN_PROBES:

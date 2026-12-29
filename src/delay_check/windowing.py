@@ -218,6 +218,7 @@ async def segment_delays(
     pending = list(segments_times(max_duration_sec, max_sec, n_segments))
     spacing_sec = max((max_duration_sec - max_sec) / max(n_segments - 1, 1), max_sec)
     covered_sec = max_duration_sec
+    shared_start = math.inf    # where the window added at the start reads from
 
     try:
         while pending:
@@ -322,10 +323,11 @@ async def segment_delays(
                 # at the window's middle, where it was measured.
                 middle = ref_start + max_sec / 2
                 anchors.append((middle, float(delay_ms) - speed_delay_ms(middle)))
+                anchors.sort()    # the window added at the start comes late
 
             # Where the reference was actually read: the delay was measured
             # there, which can differ from the planned time near either end.
-            segment_results.append({
+            measured = {
                 "Start": ms_to_timestamp(sec_to_ms(ref_start)),
                 "End": ms_to_timestamp(sec_to_ms(ref_start + max_sec)),
                 "StartSec": float(ref_start),
@@ -334,7 +336,28 @@ async def segment_delays(
                 "Score": corr_score,
                 "Retried": retried,
                 "Partial": partial,
-            })
+            }
+            segment_results.append(measured)
+
+            # The first windows can fall before the dub starts, when it lacks
+            # a recap or an intro, and measure nothing. The next one can be
+            # minutes into the dub, past a jump nobody would see. So one that
+            # starts where the dub does takes their place. What it finds can
+            # move that start again.
+            if anchors:
+                begins = speed_ratio * anchors[0][1] / 1000
+                measured_from = min(shared_start, anchors[0][0] - max_sec / 2)
+                before = [
+                    s for s in segment_results
+                    if s["EndSec"] - begins < max_sec * PARTIAL_OVERLAP_FRACTION
+                ]
+                if (
+                    measured_from - begins > max_sec * PARTIAL_OVERLAP_FRACTION
+                    and (before or shared_start < math.inf)
+                ):
+                    segment_results = [s for s in segment_results if s not in before]
+                    shared_start = begins
+                    pending.insert(0, (segment, begins))
 
             # The windows cover the shorter file's length. When the dub lacks
             # a recap or whole scenes, what both share ends later than that in
@@ -346,14 +369,15 @@ async def segment_delays(
                 )
                 if shared_end - covered_sec > max_sec * PARTIAL_OVERLAP_FRACTION:
                     n_segments += 1
-                    next_start = min(seg_st_time + spacing_sec, shared_end - max_sec)
+                    last_start = max(covered_sec - max_sec, 0.0)
+                    next_start = min(last_start + spacing_sec, shared_end - max_sec)
                     covered_sec = next_start + max_sec
                     pending.append((n_segments, next_start))
 
             if on_window is not None:
-                on_window(segment, n_segments, segment_results[-1])
+                on_window(segment, n_segments, measured)
     except AudioProcessingError as e:
         logging.error(f"Error during window analysis: {e}")
         raise
 
-    return segment_results
+    return sorted(segment_results, key=lambda s: s["StartSec"])
