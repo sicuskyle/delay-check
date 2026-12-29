@@ -123,7 +123,7 @@ The opposite case: once corrected, the dub still has sound where the reference i
 
 ### Sound the dub is silent under
 
-The dub can also be there but silent while the reference has sound: on two real episodes, 5 s of the closing logos. The rest still lines up, so neither the verdict, the delay nor the plan changes; it is only pointed out, for information. Only the first and last 60 s are looked at, up to the first jump and from the last one, as the delay does not hold past them. A stretch needs at least 1 s of reference sound above -55 dBFS with the dub below -70 dBFS; gaps of up to 0.5 s do not split it.
+The dub can also be there but silent while the reference has sound: on two real episodes, 5 s of the closing logos. The rest still lines up, so neither the verdict nor the delay changes. Under 8 s in all at one end it is only pointed out, for information; from there on it is something the dub lacks (a recap already filled with silence), to add by hand, and the plan says so. Only the first and last 60 s are looked at, up to the first jump and from the last one, as the delay does not hold past them. A stretch needs at least 1 s of reference sound above -55 dBFS with the dub below -70 dBFS; gaps of up to 0.5 s do not split it.
 
 ### Content sweep (constant delay only)
 

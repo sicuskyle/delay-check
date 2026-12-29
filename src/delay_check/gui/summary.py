@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.drift import describe_start, describe_step
-from delay_check.localization import hard_to_notice
+from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import describe_patches, describe_versions
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
 
@@ -198,12 +198,18 @@ def _leftover_lines(result: AnalysisResult) -> list[str]:
 
 
 def _silent_dub_lines(result: AnalysisResult) -> list[str]:
+    lacking, minor = split_silent_dub(result.silent_dub)
     return [
+        f"The reference has sound at {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
+        f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} while the dub is silent. "
+        "If it is a recap, a logo or credits, add it to the dub by hand."
+        for stretch in lacking
+    ] + [
         f"For information: the reference has sound at "
         f"{ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
         f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} while the dub is silent. "
         "It does not affect the result; listen to that part if it matters."
-        for stretch in result.silent_dub
+        for stretch in minor
     ]
 
 

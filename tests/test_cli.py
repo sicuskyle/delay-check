@@ -208,14 +208,17 @@ class TestDelayCheckOutcomes:
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=0,
             correlated_delays=[0] * 7, confidence_percent=100.0,
-            silent_dub=[{"edge": "end", "start_sec": 3000.0, "end_sec": 3005.0}],
+            silent_dub=[{"edge": "start", "start_sec": 0.0, "end_sec": 30.0},
+                        {"edge": "end", "start_sec": 3000.0, "end_sec": 3005.0}],
         )
 
         await cli.delay_check()
 
         out = _printed(capsys)
+        assert "Note: the reference has sound at 00:00:00.000 - 00:00:30.000 while" in out
+        assert out.count("by hand") == 1
         assert "Info: the reference has sound at 00:50:00.000 - 00:50:05.000" in out
-        assert "does not affect the result" in out
+        assert out.count("does not affect the result") == 1
 
     @pytest.mark.asyncio
     async def test_sound_left_over_in_the_dub_is_pointed_out(self, monkeypatch, capsys):
@@ -250,7 +253,30 @@ class TestDelayCheckOutcomes:
 
         plan = json.loads((tmp_path / "dub.json").read_text(encoding="utf-8"))
         assert plan["delay_ms"] == -5000 and plan["reference"]["length_sec"] == 60.0
-        assert "Plan written" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Plan written" in out and "by hand" not in out
+
+    @pytest.mark.asyncio
+    async def test_a_plan_that_leaves_something_by_hand_says_delay_sync_stops(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, plan="", median_delay_ms=52000,
+            correlated_delays=[52000] * 7, confidence_percent=100.0, ref_length_sec=600.0,
+            uncovered=[{"edge": "start", "start_sec": 0.0, "end_sec": 52.0}],
+        )
+        monkeypatch.setattr(
+            cli, "get_file_data",
+            lambda ref, dub: (FileInfo(tmp_path / "ref.dts", "reference", tmp_path),
+                              FileInfo(tmp_path / "dub.eac3", "dubbed", tmp_path)),
+        )
+
+        await cli.delay_check()
+
+        [note] = json.loads((tmp_path / "dub.json").read_text(encoding="utf-8"))["notes"]
+        assert note["by_hand"]
+        out = _printed(capsys)
+        assert "1 thing to do by hand: delay-sync lists it and writes nothing" in out
 
     @pytest.mark.asyncio
     async def test_scenes_only_the_reference_has_are_listed_and_written(

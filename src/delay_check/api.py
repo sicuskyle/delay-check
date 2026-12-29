@@ -115,8 +115,9 @@ class AnalysisResult:
     # localization.leftover_sound.
     leftover: list[dict] = field(default_factory=list)
     # Sound the reference has near an edge while the dub, which is there, is
-    # silent. For information only: it changes neither the delay nor the
-    # plan. {"edge", "start_sec", "end_sec"} in the reference; see
+    # silent. It does not change the delay; when short it is only for
+    # information (see localization.split_silent_dub).
+    # {"edge", "start_sec", "end_sec"} in the reference; see
     # localization.silent_dub_sound.
     silent_dub: list[dict] = field(default_factory=list)
     # How long the reference's audio track lasts, in seconds: the length of

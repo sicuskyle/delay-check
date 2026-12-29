@@ -7,7 +7,8 @@ import soundfile as sf
 from delay_check import localization
 from delay_check.localization import (
     _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_step, locate_steps, needs_patch, silent_dub_sound, split_step,
+    leftover_sound, locate_step, locate_steps, needs_patch, silent_dub_sound, split_silent_dub,
+    split_step,
     sweep_between_jumps, sweep_content, switch_scores,
     switch_span, uncovered_sound, uninformative_span,
 )
@@ -736,6 +737,17 @@ class TestSilentDubSound:
 
         assert silent_dub_sound(files, 0.0, 0.0, 150.0, 170.0) == []
         assert len(silent_dub_sound(files, 0.0, 0.0, 150.0, 155.0)) == 1
+
+    def test_a_short_logo_is_told_from_a_recap(self):
+        logo = {"edge": "end", "start_sec": 2700.0, "end_sec": 2705.0}
+        recap = [{"edge": "start", "start_sec": 1.0, "end_sec": 6.0},
+                 {"edge": "start", "start_sec": 7.0, "end_sec": 12.0}]
+
+        assert split_silent_dub([logo]) == ([], [logo])
+        assert split_silent_dub([*recap, logo]) == (
+            [{"edge": "start", "start_sec": 1.0, "end_sec": 12.0}], [logo]
+        )
+        assert split_silent_dub([]) == ([], [])
 
 
 class TestSplitStep:

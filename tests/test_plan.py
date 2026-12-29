@@ -5,7 +5,7 @@ import pytest
 from delay_check.api import AnalysisResult, Verdict
 from delay_check.fileinfo import FileInfo
 from delay_check.plan import (
-    PlanError, build_plan, default_plan_path, why_no_plan, write_plan,
+    PlanError, build_plan, default_plan_path, left_by_hand, why_no_plan, write_plan,
 )
 
 
@@ -63,8 +63,9 @@ class TestBuild:
         assert "patch_ref_sec" not in plan["jumps"][0]
         assert plan["jumps"][1]["patch_ref_sec"] == [515.574, 517.579]
         [note] = plan["notes"]
-        assert note.startswith("1 of the 2 jumps (#2) is a scene the dub lacks")
-        assert "only puts silence there" in note
+        assert note["text"].startswith("1 of the 2 jumps (#2) is a scene the dub lacks")
+        assert "only puts silence there" in note["text"]
+        assert note["by_hand"]
 
     def test_what_to_mute_in_the_original_dub(self, tmp_path):
         leftover = [{"edge": "start", "start_sec": 0.0, "end_sec": 0.993,
@@ -84,14 +85,27 @@ class TestBuild:
         )
         notes = build_plan(result, *_files(tmp_path))["notes"]
         assert len(notes) == 5
-        assert any("00:10:00.000 - 00:11:00.000" in note for note in notes)
+        assert any("00:10:00.000 - 00:11:00.000" in note["text"] for note in notes)
+
+    def test_only_what_has_to_be_done_by_hand_is_marked(self, tmp_path):
+        stretch = {"start_sec": 900.0, "end_sec": 960.0}
+        edge = {"edge": "start", "start_sec": 0.0, "end_sec": 52.0}
+        for fields in ({"differing": [stretch]}, {"uncovered": [edge]}, {"unmatched_edges": [edge]},
+                       {"shifted": [{**stretch, "off_ms": -300}]},
+                       {"shifted": [{**stretch, "off_ms": 60}]},
+                       {"silent_dub": [{"edge": "start", "start_sec": 0.0, "end_sec": 10.0}]}):
+            assert left_by_hand(build_plan(_constant(**fields), *_files(tmp_path))) == 1, fields
+        logo = {"edge": "end", "start_sec": 2700.0, "end_sec": 2705.0}
+        for fields in ({}, {"shifted": [{**stretch, "off_ms": -70}]}, {"silent_dub": [logo]},
+                       {"isolated_windows": [{**stretch, "delay_ms": -5200, "off_by_ms": -171}]}):
+            assert left_by_hand(build_plan(_constant(**fields), *_files(tmp_path))) == 0, fields
 
     def test_a_barely_late_stretch_is_marked(self, tmp_path):
         result = _constant(shifted=[{"start_sec": 900.0, "end_sec": 960.0, "off_ms": -70}])
         notes = build_plan(result, *_files(tmp_path))["notes"]
         assert len(notes) == 1
-        assert "70 ms late" in notes[0]
-        assert "Probably not noticeable" in notes[0]
+        assert "70 ms late" in notes[0]["text"]
+        assert "Probably not noticeable" in notes[0]["text"]
 
     def test_the_track_of_a_video(self, tmp_path):
         ref, dub = _files(tmp_path, "ref.mkv", "dub.mkv")
@@ -129,8 +143,8 @@ class TestNoPlan:
         result = _progressive(_LOCATED)
         result.differing = [{"start_sec": 1620.0, "end_sec": 1680.0}]
         [note] = build_plan(result, *_files(tmp_path))["notes"]
-        assert note.startswith("00:27:00.000 - 00:28:00.000 in the reference does not match")
-        assert "a jump is missing" in note
+        assert note["text"].startswith("00:27:00.000 - 00:28:00.000 in the reference does not")
+        assert "a jump is missing" in note["text"]
 
     def test_without_the_reference_length(self):
         assert "length" in why_no_plan(_constant(ref_length_sec=None))

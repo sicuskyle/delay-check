@@ -15,11 +15,11 @@ from delay_check.utils import (
 from delay_check.api import run, Verdict
 from delay_check.drift import print_jumps, print_progressive_delay, print_timebase_drift
 from delay_check.fileinfo import FileInfo
-from delay_check.localization import hard_to_notice
+from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import (
     describe_patches, describe_versions, patch_paths, write_patches,
 )
-from delay_check.plan import PlanError, build_plan, default_plan_path, write_plan
+from delay_check.plan import PlanError, build_plan, default_plan_path, left_by_hand, write_plan
 from delay_check.progress import Progress, clock
 
 
@@ -232,7 +232,13 @@ def _report_leftover(result) -> None:
 
 
 def _report_silent_dub(result) -> None:
-    for stretch in result.silent_dub:
+    lacking, minor = split_silent_dub(result.silent_dub)
+    for stretch in lacking:
+        _note(
+            f"the reference has sound at {_span(stretch)} while the dub is silent. "
+            "If it is a recap, a logo or credits, add it to the dub by hand."
+        )
+    for stretch in minor:
         _note(
             f"the reference has sound at {_span(stretch)} while the dub is silent. It does not "
             "affect the result; listen to that part if it matters.", label="Info",
@@ -251,6 +257,10 @@ def _export_plan(result, ref_file_info: FileInfo, dub_file_info: FileInfo, plan_
     path = write_plan(plan, Path(plan_path) if plan_path else default_plan_path(dub_file_info))
     print(f" Plan written: {path}")
     print(f' Apply it with: delay-sync DUB --plan "{path}"')
+    count = left_by_hand(plan)
+    if count:
+        say(f"{count} thing{'' if count == 1 else 's'} to do by hand: delay-sync lists "
+            f"{'it' if count == 1 else 'them'} and writes nothing unless --template is added.")
 
 
 def _export_patches(result, dub_file_info: FileInfo, folder: str) -> None:

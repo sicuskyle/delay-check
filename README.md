@@ -274,12 +274,14 @@ What only the dub has is cut by the correction. But when the reference opens wit
 
 `delay-sync --mute` does that without moving anything. The same goes for the ending.
 
-Near the start or the end, the dub may be silent while the reference has sound. The rest is still in sync, so this is only for information and is not part of the plan:
+Near the start or the end, the dub may be silent while the reference has sound. The rest is still in sync, so when it is short (less than 8 s at that end), such as a closing logo, this is only for information and is not part of the plan:
 
 ```
  Info: the reference has sound at 00:45:03.200 - 00:45:07.800 while the dub is
  silent. It does not affect the result; listen to that part if it matters.
 ```
+
+When it is longer, such as a recap already filled with silence, the dub lacks something: it is a note to add it by hand, and it goes in the plan.
 
 ### Content that differs in the middle
 
@@ -320,10 +322,16 @@ With a constant delay, a window that measured up to 250 ms off while the windows
 delay-sync, a separate tool, applies what this tool finds without re-encoding the dub. With `--plan` (or **Export plan...** in the GUI) the result is also written as a plan it applies in one go, `delay-sync dubbed.eac3 --plan dubbed.json`:
 
 - the **delay** to apply first;
-- each **jump**, in order: insert or cut, how much, the best point and the **span** it can be anywhere in, for delay-sync to find the quietest place inside it. When it is a [scene](#scenes-only-the-reference-has), also what the reference has there (`patch_ref_sec`), and delay-sync stops unless asked for a template;
+- each **jump**, in order: insert or cut, how much, the best point and the **span** it can be anywhere in, for delay-sync to find the quietest place inside it. When it is a [scene](#scenes-only-the-reference-has), also what the reference has there (`patch_ref_sec`), which has to be put in by hand;
 - what to **mute**: the sound the dub has left over where the reference is still silent (see above);
 - how long the **reference's audio track** lasts, so the dub ends there once everything else is done. It is the length of the extracted sample, which is the whole track decoded: the header of a raw AAC stream only estimates it from the bitrate, and raw DTS and FLAC streams have none;
-- **notes**: what the analysis pointed out that the plan does not fix (content that differs, sound only the reference has, a window slightly off), to check by hand.
+- **notes**: what the analysis pointed out that the plan does not fix, each marked as something to do by hand (a scene, a recap or a logo the dub lacks, content that differs, a stretch out of place) or only for information (a window slightly off, a stretch barely late).
+
+With anything to do by hand, delay-sync lists it and writes nothing, since the file would look finished without being so. Its `--template` writes it anyway, to finish it by hand. The tool says so when it writes such a plan:
+
+```
+ Note: 1 thing to do by hand: delay-sync lists it and writes nothing unless --template is added.
+```
 
 Every time in it is in the dub as it is, before any edit. Only a constant or progressive delay makes a plan: a timebase drift needs a tempo change, which delay-sync does not do, and a delay that is not constant or audio that is not related has nothing to apply. Jumps marked as not to be applied make no plan either.
 

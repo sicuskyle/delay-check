@@ -195,6 +195,10 @@ LEFTOVER_FADE_SEC = 1.0
 SILENT_DUB_EDGE_SEC = 60.0
 SILENT_DUB_MIN_SOUND_SEC = 1.0
 SILENT_DUB_GAP_SEC = 0.5
+# From this much of it (s) at one end, the dub lacks something to take from
+# the reference, such as a recap already filled with silence. The closing
+# logos of four real episodes, which matter to nobody, take 4.5 to 5 s.
+SILENT_DUB_BY_HAND_SEC = 8.0
 
 
 def _read(path, start_sec: float, duration_sec: float, file_sec: float, sr: int) -> np.ndarray:
@@ -473,8 +477,8 @@ def silent_dub_sound(
 ) -> list[dict]:
     """Where the reference has sound and the dub, once corrected, is there
     but silent, within SILENT_DUB_EDGE_SEC of either end. The rest still
-    lines up, so it changes neither the delay nor what to fix: it is only
-    pointed out. On two real episodes it was 5 s of the closing logos.
+    lines up, so it does not change the delay. On two real episodes it was
+    5 s of the closing logos; split_silent_dub tells those from a recap.
     uncovered_sound is for where the dub has not started or is over.
 
     With jumps, first_jump_sec and last_jump_sec (in the reference) are
@@ -519,6 +523,21 @@ def silent_dub_sound(
                     "end_sec": min(first + (run[-1] + 1) * frame_sec, last),
                 })
     return found
+
+
+def split_silent_dub(stretches: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(lacking, minor) from what silent_dub_sound found. lacking has one
+    stretch for each end with SILENT_DUB_BY_HAND_SEC or more in all: that is
+    to be taken from the reference by hand. minor is only for information."""
+    lacking, minor = [], []
+    for edge in ("start", "end"):
+        found = [stretch for stretch in stretches if stretch["edge"] == edge]
+        if sum(s["end_sec"] - s["start_sec"] for s in found) >= SILENT_DUB_BY_HAND_SEC:
+            lacking.append({"edge": edge, "start_sec": found[0]["start_sec"],
+                            "end_sec": found[-1]["end_sec"]})
+        else:
+            minor += found
+    return lacking, minor
 
 
 def _both_silent(files: _Files, ref_start: float, delay_ms: float) -> bool:

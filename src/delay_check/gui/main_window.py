@@ -13,7 +13,9 @@ from delay_check.fileinfo import FileInfo
 from delay_check.gui.summary import describe, DETECTED, NOT_CONSTANT
 from delay_check.gui.worker import AnalysisWorker
 from delay_check.patches import list_patches, patch_paths, write_patches
-from delay_check.plan import PlanError, build_plan, default_plan_path, why_no_plan, write_plan
+from delay_check.plan import (
+    PlanError, build_plan, default_plan_path, left_by_hand, why_no_plan, write_plan,
+)
 from delay_check.utils import (
     AudioProcessingError, clear_cache, discard_samples, format_audio_track,
     format_size, list_audio_tracks,
@@ -384,7 +386,11 @@ class MainWindow(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Could not write the plan", str(e))
             return
-        self._status.setText(f"Plan written: {path.name}")
+        count = left_by_hand(plan)
+        self._status.setText(
+            f"Plan written: {path.name}"
+            + (f" ({count} thing{'' if count == 1 else 's'} to do by hand first)" if count else "")
+        )
 
     def _on_export_patches(self):
         _, dub = self._analyzed
