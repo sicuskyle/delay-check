@@ -203,6 +203,20 @@ def describe_start(progressive: dict) -> str:
     return f"apply a delay of {progressive['start_delay_ms']:.0f} ms to the whole dub"
 
 
+def describe_unsure(progressive: dict | None) -> list[str]:
+    """A sentence for each jump whose place is not sure (see
+    localization.unsure_stretch), numbered as they are listed."""
+    if progressive is None:
+        return []
+    return [
+        f"Jump {number} ({step['jump_ms']:+.0f} ms) could be anywhere between "
+        f"{_ts(step['unsure_ref_sec'][0])} and {_ts(step['unsure_ref_sec'][1])} in the "
+        "reference: the files share too little sound there to tell where. Find its place by hand."
+        for number, step in enumerate(progressive["steps"], start=1)
+        if "unsure_ref_sec" in step
+    ]
+
+
 def describe_step(step: dict) -> str:
     """One line saying what to do about a jump, once the start delay and the
     jumps before it are fixed: how much to insert into or cut from the dub,

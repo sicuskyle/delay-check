@@ -17,7 +17,7 @@ from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
     PROBE_SEC, SCENE_JUMP_MS, _common_span, _Files, edge_matches, jumps_out_of_order,
     leftover_sound, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
-    sweep_between_jumps, sweep_content, uncovered_sound,
+    sweep_between_jumps, sweep_content, uncovered_sound, unsure_stretch,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -78,7 +78,9 @@ class AnalysisResult:
     correlated_delays: list[int] = field(default_factory=list)
     drift: dict | None = None
     # A located jump also says whether it is a scene only the reference has
-    # ("patch"; see localization.needs_patch and patches.py).
+    # ("patch"; see localization.needs_patch and patches.py), and the stretch
+    # it could be anywhere in when nothing nearby tells where it is
+    # ("unsure_ref_sec"; see localization.unsure_stretch).
     progressive: dict | None = None
     confidence_percent: float | None = None
     out_of_sync: list[dict] = field(default_factory=list)
@@ -656,8 +658,11 @@ async def run(
             )
             _set_steps(result, steps)
             files = _Files(ref_sample, dub_sample, ratio)
-            for step in steps:
+            for i, step in enumerate(steps):
                 step["patch"] = needs_patch(files, step)
+                unsure = await unsure_stretch(files, steps, i, should_stop)
+                if unsure is not None:
+                    step["unsure_ref_sec"] = unsure
         except AudioProcessingError as e:
             # The verdict stands without the exact points; the steps keep
             # their window brackets.

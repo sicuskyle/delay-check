@@ -101,6 +101,14 @@ class TestBuild:
                        {"isolated_windows": [{**stretch, "delay_ms": -5200, "off_by_ms": -171}]}):
             assert left_by_hand(build_plan(_constant(**fields), *_files(tmp_path))) == 0, fields
 
+    def test_a_jump_whose_place_is_not_sure_is_by_hand(self, tmp_path):
+        unsure = dict(_LOCATED, jump_ms=-257, action="cut", unsure_ref_sec=(380.0, 716.0))
+        plan = build_plan(_progressive(_LOCATED, unsure), *_files(tmp_path))
+        assert left_by_hand(plan) == 1
+        assert plan["notes"][0]["text"].startswith(
+            "Jump 2 (-257 ms) could be anywhere between 00:06:20.000 and 00:11:56.000"
+        )
+
     def test_a_barely_late_stretch_is_marked(self, tmp_path):
         result = _constant(shifted=[{"start_sec": 900.0, "end_sec": 960.0, "off_ms": -70}])
         notes = build_plan(result, *_files(tmp_path))["notes"]

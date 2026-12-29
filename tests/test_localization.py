@@ -9,7 +9,7 @@ from delay_check.localization import (
     _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
     leftover_sound, locate_step, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
     split_silent_dub, split_step, sweep_between_jumps, sweep_content, switch_scores,
-    switch_span, uncovered_sound, uninformative_span,
+    switch_span, uncovered_sound, uninformative_span, unsure_stretch,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -1087,6 +1087,70 @@ class TestRecheckWindows:
     @pytest.mark.asyncio
     async def test_the_rest_take_no_time(self, monkeypatch, segments):
         assert await self._recheck(monkeypatch, segments, lambda t: 0) is None
+        assert self.probed == []
+
+
+class TestUnsureStretch:
+    """A jump put at 1000 s, from 1048 to 791 ms, between two others."""
+
+    @staticmethod
+    def _steps(jump_ms=-257, first=100.0, last=2000.0):
+        def step(ref_sec, before, after):
+            return {
+                "ref_sec": ref_sec, "before_delay_ms": before, "after_delay_ms": after,
+                "jump_ms": after - before,
+            }
+        return [step(first, 0, 1048), step(1000.0, 1048, 1048 + jump_ms), step(last, 791, 0)]
+
+    async def _unsure(self, monkeypatch, steps, delay_at, score_at=lambda center: 50.0):
+        self.probed = []
+
+        def measure(files, center, low_ms, high_ms):
+            self.probed.append(center)
+            return delay_at(center), score_at(center)
+
+        monkeypatch.setattr(localization, "_measure", measure)
+        monkeypatch.setattr(localization, "_common_span", lambda files, delay: (0.0, 3000.0))
+        return await unsure_stretch(None, steps, 1)
+
+    @pytest.mark.asyncio
+    async def test_sure_when_each_delay_shows_close_by(self, monkeypatch):
+        assert await self._unsure(
+            monkeypatch, self._steps(), lambda t: 1048 if t < 1000 else 791
+        ) is None
+        assert len(self.probed) == 8
+
+    @pytest.mark.asyncio
+    async def test_a_bit_of_dialogue_around_is_still_sure(self, monkeypatch):
+        # Up to 50 s more on each side.
+        assert await self._unsure(
+            monkeypatch, self._steps(),
+            lambda t: 1048 if t <= 940 else 791 if t >= 1060 else 600,
+        ) is None
+
+    @pytest.mark.asyncio
+    async def test_put_long_before_its_place(self, monkeypatch):
+        # The delay before it still shows after the point given.
+        assert await self._unsure(
+            monkeypatch, self._steps(), lambda t: 1048 if t < 1290 else 791
+        ) == (980.0, 1300.0)
+
+    @pytest.mark.asyncio
+    async def test_nothing_shared_around(self, monkeypatch):
+        # As far as the jumps on either side.
+        assert await self._unsure(
+            monkeypatch, self._steps(), lambda t: 791, lambda t: 12.0
+        ) == (100.0, 2000.0)
+
+    @pytest.mark.asyncio
+    async def test_little_room_between_two_jumps_is_sure_enough(self, monkeypatch):
+        assert await self._unsure(
+            monkeypatch, self._steps(first=950.0, last=1060.0), lambda t: 0, lambda t: 12.0
+        ) is None
+
+    @pytest.mark.asyncio
+    async def test_larger_jumps_are_not_probed(self, monkeypatch):
+        assert await self._unsure(monkeypatch, self._steps(jump_ms=2000), lambda t: 0) is None
         assert self.probed == []
 
 

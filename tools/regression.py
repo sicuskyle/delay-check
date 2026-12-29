@@ -119,6 +119,14 @@ def run_case(case: dict) -> tuple[str, str]:
     if doubt is not None and doubt != (result.jumps_doubt is not None):
         return "FAIL", f"expected doubtful jumps {doubt}, got {found}"
 
+    # Likewise for small jumps whose place is not sure.
+    steps = result.progressive["steps"] if result.progressive is not None else []
+    unsure = [i for i, step in enumerate(steps, start=1) if "unsure_ref_sec" in step]
+    if unsure:
+        found += f", unsure jumps {unsure}"
+    if "unsure_jumps" in case and unsure != case["unsure_jumps"]:
+        return "FAIL", f"expected unsure jumps {case['unsure_jumps']}, got {found}"
+
     # Likewise for the jumps that are scenes only the reference has.
     patches = [patch["jump"] for patch in list_patches(result)]
     if patches:
@@ -238,7 +246,7 @@ def swapped(case: dict) -> dict:
         mirror.pop("step_positions_dub_sec", None)
     for key in (
         "drift_percent", "unmatched_edges", "doubtful_jumps", "uncovered", "leftover",
-        "silent_dub", "patches", "both_ways",
+        "silent_dub", "patches", "unsure_jumps", "both_ways",
     ):
         mirror.pop(key, None)
     return mirror

@@ -410,6 +410,20 @@ class TestRun:
         monkeypatch.setattr(api, "silent_dub_sound", silent_dub)
 
     @pytest.mark.asyncio
+    async def test_a_jump_says_when_its_place_is_not_sure(self, monkeypatch):
+        async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
+            return [dict(s, ref_sec=200.0, dub_sec=200.0) for s in progressive["steps"]]
+
+        async def unsure(files, steps, index, should_stop=None):
+            return (100.0, 400.0)
+
+        self._patch(monkeypatch, self._STEPPED, locate)
+        monkeypatch.setattr(api, "unsure_stretch", unsure)
+        steps = (await api.run("ref.wav", "dub.wav")).progressive["steps"]
+
+        assert [step["unsure_ref_sec"] for step in steps] == [(100.0, 400.0)]
+
+    @pytest.mark.asyncio
     async def test_not_constant_when_no_jump_is_left(self, monkeypatch):
         async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
             return []

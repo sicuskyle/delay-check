@@ -13,7 +13,9 @@ from delay_check.utils import (
     FileValidationError, AudioProcessingError
 )
 from delay_check.api import run, Verdict
-from delay_check.drift import print_jumps, print_progressive_delay, print_timebase_drift
+from delay_check.drift import (
+    describe_unsure, print_jumps, print_progressive_delay, print_timebase_drift,
+)
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import (
@@ -180,6 +182,11 @@ def _report_jumps_doubt(result) -> None:
         )
 
 
+def _report_unsure(result) -> None:
+    for text in describe_unsure(result.progressive):
+        _note(f"{text[0].lower()}{text[1:]}")
+
+
 def _report_differing(result) -> None:
     if result.differing and result.verdict is Verdict.PROGRESSIVE:
         _note("with the jumps above fixed, the reference still does not match at:")
@@ -312,6 +319,7 @@ async def delay_check():
         delay = _report_result(result, dub_file_info)
         _report_isolated_windows(result)
         _report_jumps_doubt(result)
+        _report_unsure(result)
         _report_unmatched_edges(result)
         _report_differing(result)
         _report_shifted(result)

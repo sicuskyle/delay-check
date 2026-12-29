@@ -122,6 +122,19 @@ class TestDescribe:
                 "to 00:01:29.600).") in text
         assert text.index("Start:") < text.index("Jump 1:")
 
+    def test_a_jump_whose_place_is_not_sure_is_pointed_out(self):
+        step = {
+            "before_delay_ms": 1048, "after_delay_ms": 791, "jump_ms": -257, "action": "cut",
+            "before_time_sec": 228.0, "after_time_sec": 755.0, "ref_sec": 395.0, "dub_sec": 394.0,
+            "span_ref_sec": (394.0, 396.0), "span_dub_sec": (393.0, 395.0),
+            "unsure_ref_sec": (380.0, 716.0),
+        }
+        text = _text(describe(AnalysisResult(
+            segments=[], verdict=Verdict.PROGRESSIVE,
+            progressive={"start_delay_ms": 1048, "steps": [step], "total_jump_ms": -257},
+        )))
+        assert "could be anywhere between 00:06:20.000 and 00:11:56.000" in text
+
     def test_a_scene_is_taken_from_the_reference(self):
         scene = dict(
             _PROGRESSIVE["steps"][0], ref_sec=90.5, dub_sec=89.5, action="insert", patch=True,

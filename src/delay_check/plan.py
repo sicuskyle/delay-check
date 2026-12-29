@@ -34,8 +34,9 @@ delay-sync takes them:
   delay-sync to end the dub there once everything else is done.
 - notes: what the analysis pointed out that the plan does not fix. by_hand
   tells what has to be put in or checked by hand (a scene or a recap the dub
-  lacks, content that differs), which makes delay-sync stop, from what is
-  only for information (a window slightly off, a stretch barely late).
+  lacks, content that differs, a jump whose place is not sure), which makes
+  delay-sync stop, from what is only for information (a window slightly off,
+  a stretch barely late).
 
 Only a constant or a progressive delay makes a plan. A speed difference
 needs a tempo change, which delay-sync does not do; a delay that is not
@@ -48,6 +49,7 @@ from pathlib import Path
 
 from delay_check import __version__
 from delay_check.api import AnalysisResult, Verdict
+from delay_check.drift import describe_unsure
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import describe_patches, list_patches
@@ -104,6 +106,8 @@ def _notes(result: AnalysisResult) -> list[dict]:
     if patches is not None:
         note(f"{patches[0].upper()}{patches[1:]}: this plan only puts silence there. "
              "Take each one from the reference by hand (patch_ref_sec).")
+    for text in describe_unsure(result.progressive):
+        note(text)
     for edge in result.unmatched_edges:
         part = "intro" if edge["edge"] == "start" else "ending"
         note(f"The {part} ({_span(edge)} in the reference) does not match: "

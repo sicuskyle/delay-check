@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
-from delay_check.drift import describe_start, describe_step
+from delay_check.drift import describe_start, describe_step, describe_unsure
 from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import describe_patches, describe_versions
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
@@ -217,7 +217,8 @@ def _silent_dub_lines(result: AnalysisResult) -> list[str]:
 def describe(result: AnalysisResult) -> Summary:
     summary = _describe(result)
     summary.details += (
-        _jumps_doubt_lines(result) + _patch_lines(result) + _isolated_lines(result)
+        _jumps_doubt_lines(result) + describe_unsure(result.progressive)
+        + _patch_lines(result) + _isolated_lines(result)
         + _edge_lines(result) + _differing_lines(result)
         + _shifted_lines(result) + _uncovered_lines(result) + _leftover_lines(result)
         + _silent_dub_lines(result)

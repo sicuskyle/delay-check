@@ -349,6 +349,7 @@ Swapping the two files gives every delay and jump with the opposite sign and the
 ## Known limitations
 
 - **Different cuts** (theatrical against Extended or Director's Cut): scenes that are missing are found, each up to ~4 minutes long, but not all of them when there are dozens. The result then says the jumps should not be applied and gives no plan. A cut in the middle of a stretch with only dialogue can be placed several seconds off, with no warning.
+- **Small jumps over dialogue**: with minutes of nothing but dialogue around, a jump of 500 ms or less can be placed minutes off, or missed. When its place is not sure the result says between which two points it is, and the plan leaves it to do by hand.
 - **Replaced content in the middle** is only pointed out with a constant delay, or a progressive one with a jump of 10 s or more, and only when it covers two whole 20 s probes (40-60 s or more, depending on where it falls). With a drift, or with shorter jumps, it is not checked.
 - **A stretch out of place** has the same limits: only with a constant delay. One shorter than about a minute, or over dialogue alone, can be missed. Shifts of 50 ms or less are not pointed out.
 - **The point given for a jump is a best guess within its span**: inside a pause it can be a few hundred ms from the best place to edit, which is the quietest one in the span.

@@ -130,6 +130,14 @@ DOUBTFUL_JUMP_MS = 500
 # How many places to measure the window again at, best first.
 RECHECK_PLACES = 3
 
+# A jump of at most DOUBTFUL_JUMP_MS is placed for sure when the delay before
+# it shows close by on one side and the one after it on the other (see
+# unsure_stretch). Real pauses and cuts in real dubs left at most 60 s between
+# the two; the jumps put 20 s or more off over dialogue, 210 s or more.
+UNSURE_MIN_SEC = 120
+UNSURE_STEP_SEC = 10.0
+UNSURE_BATCH = 4    # probes at a time, going away from the jump
+
 # Sweep for content that differs (see sweep_content): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
 # its peak has to land to count as other content, and how many such probes
@@ -1453,6 +1461,57 @@ async def _join_split_jumps(files: _Files, steps: list[dict], should_stop=None) 
         else:
             joined[-1] = one
     return joined
+
+
+async def unsure_stretch(
+    files: _Files, steps: list[dict], index: int, should_stop=None,
+) -> tuple[float, float] | None:
+    """(first_sec, last_sec) of the reference a small located jump could be
+    anywhere in, or None when its place is sure enough.
+
+    Over a long stretch of dialogue nothing tells where the delay changes,
+    yet locate_step always gives a point, minutes off at times. So probes
+    going away from it look for the last place that still shows the delay
+    before it and the first that shows the one after: the jump is between
+    the two. Up to the jumps on either side, or what both files have.
+    """
+    step = steps[index]
+    if "ref_sec" not in step or abs(step["jump_ms"]) > DOUBTFUL_JUMP_MS:
+        return None
+    before, after = step["before_delay_ms"], step["after_delay_ms"]
+    low, high = sorted((before, after))
+    # The delay can move a little by itself; never closer to the other one.
+    tolerance = min(PROBE_TOLERANCE_MS / 2, (high - low) / 3)
+    threshold = get_config().confidence_threshold
+    missing_sec = max(step["jump_ms"], 0) / 1000    # what the dub lacks there
+
+    def limit(neighbour, edge):
+        if 0 <= neighbour < len(steps) and "ref_sec" in steps[neighbour]:
+            return steps[neighbour]["ref_sec"]
+        return edge
+
+    first = limit(index - 1, _common_span(files, before)[0])
+    last = limit(index + 1, _common_span(files, after)[1])
+
+    async def confirmed(start: float, away: int, end: float, delay_ms: float) -> float:
+        count = max(int((abs(end - start) - PROBE_SEC) // UNSURE_STEP_SEC) + 1, 0)
+        centers = [start + away * (PROBE_SEC / 2 + i * UNSURE_STEP_SEC) for i in range(count)]
+        for i in range(0, count, UNSURE_BATCH):
+            batch = centers[i:i + UNSURE_BATCH]
+            measured = await run_in_threads(
+                lambda center: _measure(files, center, low, high), batch, should_stop
+            )
+            for center, (delay, score) in zip(batch, measured):
+                if score >= threshold and abs(delay - delay_ms) <= tolerance:
+                    return center
+        return end
+
+    begins = await confirmed(step["ref_sec"], -1, first, before)
+    ends = await confirmed(step["ref_sec"] + missing_sec, 1, last, after)
+    if ends - begins - missing_sec <= UNSURE_MIN_SEC:
+        return None
+    # A probe can still show a delay that changes inside it.
+    return max(begins - PROBE_SEC / 2, first), min(ends + PROBE_SEC / 2, last)
 
 
 async def locate_steps(
