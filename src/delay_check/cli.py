@@ -236,7 +236,8 @@ def _report_silent_dub(result) -> None:
     for stretch in lacking:
         _note(
             f"the reference has sound at {_span(stretch)} while the dub is silent. "
-            "If it is a recap, a logo or credits, add it to the dub by hand."
+            + ("The dub lacks that part: add it by hand." if stretch["edge"] == "middle"
+               else "If it is a recap, a logo or credits, add it to the dub by hand.")
         )
     for stretch in minor:
         _note(

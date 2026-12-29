@@ -93,7 +93,8 @@ class TestBuild:
         for fields in ({"differing": [stretch]}, {"uncovered": [edge]}, {"unmatched_edges": [edge]},
                        {"shifted": [{**stretch, "off_ms": -300}]},
                        {"shifted": [{**stretch, "off_ms": 60}]},
-                       {"silent_dub": [{"edge": "start", "start_sec": 0.0, "end_sec": 10.0}]}):
+                       {"silent_dub": [{"edge": "start", "start_sec": 0.0, "end_sec": 10.0}]},
+                       {"silent_dub": [{"edge": "middle", **stretch}]}):
             assert left_by_hand(build_plan(_constant(**fields), *_files(tmp_path))) == 1, fields
         logo = {"edge": "end", "start_sec": 2700.0, "end_sec": 2705.0}
         for fields in ({}, {"shifted": [{**stretch, "off_ms": -70}]}, {"silent_dub": [logo]},

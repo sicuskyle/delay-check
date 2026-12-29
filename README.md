@@ -283,6 +283,13 @@ Near the start or the end, the dub may be silent while the reference has sound. 
 
 When it is longer, such as a recap already filled with silence, the dub lacks something: it is a note to add it by hand, and it goes in the plan.
 
+The same goes for a dub that falls silent in the middle, from 4 s of sound under the silence: for information under 8 s, a note to add it by hand from there on.
+
+```
+ Note: the reference has sound at 00:30:00.000 - 00:30:15.000 while the dub is
+ silent. The dub lacks that part: add it by hand.
+```
+
 ### Content that differs in the middle
 
 With a constant delay, a stretch whose content differs (a replaced scene, other credits followed by content both files share) is pointed out too:

@@ -189,15 +189,24 @@ LEFTOVER_PAUSE_MARGIN_SEC = 0.04
 LEFTOVER_FADE_SEC = 1.0
 
 # Sound the reference has while the dub plays silence (see
-# silent_dub_sound): only this close (s) to each end, where a dub can lack
-# sound that is not part of the programme; from this much of it (s); and
-# with shorter gaps (s) than this in it counted as part of the same stretch.
+# silent_dub_sound). This close (s) to each end, where a dub can lack sound
+# that is not part of the programme: from this much of it (s), and with
+# shorter gaps (s) than this in it counted as part of the same stretch.
 SILENT_DUB_EDGE_SEC = 60.0
 SILENT_DUB_MIN_SOUND_SEC = 1.0
 SILENT_DUB_GAP_SEC = 0.5
-# From this much of it (s) at one end, the dub lacks something to take from
-# the reference, such as a recap already filled with silence. The closing
-# logos of four real episodes, which matter to nobody, take 4.5 to 5 s.
+# Anywhere else, from this much sound (s) under one silence of the dub. On 20
+# real pairs, both ways round, no silence has more than 3.2 s under it (a
+# moment one mix leaves empty). Of the silences put at random in their dubs,
+# this sees 93% of those of 10 s and 99% of those of 30 s: the ones it does
+# not are where the reference hardly sounds either.
+SILENT_DUB_MIDDLE_SEC = 4.0
+# How much of the dub (s) is read at a time to look for them.
+SILENCE_BLOCK_SEC = 60.0
+# From this much of it (s) at one end, or at once in the middle, the dub lacks
+# something to take from the reference, such as a recap already filled with
+# silence. The closing logos of four real episodes, which matter to nobody,
+# take 4.5 to 5 s.
 SILENT_DUB_BY_HAND_SEC = 8.0
 
 
@@ -471,37 +480,14 @@ def leftover_sound(
     return found
 
 
-def silent_dub_sound(
-    files: _Files, start_delay_ms: float, end_delay_ms: float,
-    first_jump_sec: float | None = None, last_jump_sec: float | None = None,
+def _silent_dub_edges(
+    files: _Files, head: tuple[float, float, float], tail: tuple[float, float, float],
 ) -> list[dict]:
-    """Where the reference has sound and the dub, once corrected, is there
-    but silent, within SILENT_DUB_EDGE_SEC of either end. The rest still
-    lines up, so it does not change the delay. On two real episodes it was
-    5 s of the closing logos; split_silent_dub tells those from a recap.
-    uncovered_sound is for where the dub has not started or is over.
-
-    With jumps, first_jump_sec and last_jump_sec (in the reference) are
-    where the first can start and the last can end: past them the start and
-    end delays do not hold, and a pause to insert is not a silent dub.
-
-    Returns [{"edge": "start"|"end", "start_sec", "end_sec"}] in the
-    reference, for each stretch with at least SILENT_DUB_MIN_SOUND_SEC of
-    sound over SILENT_DBFS where the dub is under LEFTOVER_DBFS.
-    """
+    """silent_dub_sound for the zones next to the ends, as (first_sec,
+    last_sec, delay_ms) in the reference."""
     frame_sec = files.hop / files.sr
-    begin, _ = _common_span(files, start_delay_ms)
-    _, finish = _common_span(files, end_delay_ms)
-    head_end = min(begin + SILENT_DUB_EDGE_SEC, finish)
-    if first_jump_sec is not None:
-        head_end = min(head_end, first_jump_sec)
-    tail_start = max(finish - SILENT_DUB_EDGE_SEC, head_end)
-    if last_jump_sec is not None:
-        tail_start = max(tail_start, last_jump_sec)
     found = []
-    for edge, delay_ms, first, last in (
-        ("start", start_delay_ms, begin, head_end), ("end", end_delay_ms, tail_start, finish),
-    ):
+    for edge, (first, last, delay_ms) in (("start", head), ("end", tail)):
         if last - first < SILENT_DUB_MIN_SOUND_SEC:
             continue
         ref_db = _levels(files.ref_audio(first, last - first), files.hop)
@@ -525,15 +511,105 @@ def silent_dub_sound(
     return found
 
 
+async def _dub_silences(files: _Files, minimum_sec: float, should_stop=None):
+    """[(start_sec, end_sec)] of every stretch of the whole dub under
+    LEFTOVER_DBFS for at least minimum_sec, on its corrected time scale.
+
+    Reads the file in blocks, in threads; the level is that of each four
+    hops, back to back, the length _levels averages over."""
+    size = 4 * files.hop
+    block_sec = int(SILENCE_BLOCK_SEC * files.sr / size) * size / files.sr
+    starts = np.arange(0.0, files.file_dub_sec, block_sec)
+
+    def silent_frames(start: float) -> np.ndarray:
+        # Only what the file has: the padding past its end is not the dub's.
+        duration = min(block_sec, files.file_dub_sec - start)
+        audio = _read(files.dub, start, duration, files.file_dub_sec, files.sr)
+        frames = audio[:len(audio) // size * size].reshape(-1, size)
+        power = np.einsum("ij,ij->i", frames, frames) / size
+        return power < 10 ** (LEFTOVER_DBFS / 10)
+
+    blocks = await run_in_threads(silent_frames, starts, should_stop)
+    silent = np.concatenate([[False], *blocks, [False]]).astype(np.int8)
+    changes = np.flatnonzero(np.diff(silent)) * size / files.sr * files.ratio
+    return [
+        (float(start), float(end)) for start, end in zip(changes[::2], changes[1::2])
+        if end - start >= minimum_sec
+    ]
+
+
+async def silent_dub_sound(
+    files: _Files, stretches: list[tuple[float, float, float]], should_stop=None,
+) -> list[dict]:
+    """Where the reference has sound and the dub, once corrected, is there
+    but silent. The rest still lines up, so it does not change the delay,
+    and the content sweep needs most of a minute of it to notice. On four
+    real episodes it was 5 s of the closing logos; split_silent_dub tells
+    those from something missing. uncovered_sound is for where the dub has
+    not started or is over.
+
+    stretches is where each delay holds, in order, as (first_sec, last_sec,
+    delay_ms) in the reference: without jumps, all both files have. Next to
+    a jump neither delay holds, and a pause to insert is not a silent dub.
+
+    Returns [{"edge": "start"|"middle"|"end", "start_sec", "end_sec"}] in
+    the reference, in order:
+
+    - within SILENT_DUB_EDGE_SEC of either end, each stretch with at least
+      SILENT_DUB_MIN_SOUND_SEC of sound over SILENT_DBFS where the dub is
+      under LEFTOVER_DBFS;
+    - in between, each silence of the dub with at least
+      SILENT_DUB_MIDDLE_SEC of sound under it, from its first to its last.
+      One that reaches into either end belongs to it, whole.
+    """
+    begin, first_end, start_delay = stretches[0]
+    last_start, finish, end_delay = stretches[-1]
+    head_end = min(begin + SILENT_DUB_EDGE_SEC, first_end)
+    tail_start = max(finish - SILENT_DUB_EDGE_SEC, head_end, last_start)
+    found = _silent_dub_edges(
+        files, (begin, head_end, start_delay), (tail_start, finish, end_delay)
+    )
+
+    frame_sec = files.hop / files.sr
+    for silence_start, silence_end in await _dub_silences(
+        files, SILENT_DUB_MIDDLE_SEC, should_stop
+    ):
+        for first, last, delay_ms in stretches:
+            low = max(silence_start + delay_ms / 1000, first)
+            high = min(silence_end + delay_ms / 1000, last)
+            if high - low < SILENT_DUB_MIDDLE_SEC or high <= head_end or low >= tail_start:
+                continue
+            loud = _loud_frames(files.ref_audio(low, high - low), files.hop)
+            if len(loud) * frame_sec < SILENT_DUB_MIDDLE_SEC:
+                continue
+            start = low + loud[0] * frame_sec
+            end = min(low + (loud[-1] + 1) * frame_sec, high)
+            if end <= head_end or start >= tail_start:
+                continue    # all of it at one end, and judged there
+            edge = "start" if start < head_end else "end" if end > tail_start else "middle"
+            same = [s for s in found if s["start_sec"] < end and start < s["end_sec"]]
+            found = [s for s in found if s not in same] + [{
+                "edge": edge,
+                "start_sec": min([start, *(s["start_sec"] for s in same)]),
+                "end_sec": max([end, *(s["end_sec"] for s in same)]),
+            }]
+    return sorted(found, key=lambda stretch: stretch["start_sec"])
+
+
 def split_silent_dub(stretches: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(lacking, minor) from what silent_dub_sound found. lacking has one
-    stretch for each end with SILENT_DUB_BY_HAND_SEC or more in all: that is
-    to be taken from the reference by hand. minor is only for information."""
+    """(lacking, minor) from what silent_dub_sound found. lacking is what
+    has to be taken from the reference by hand: one stretch for each end
+    with SILENT_DUB_BY_HAND_SEC or more in all, and each one in the middle
+    that long by itself. minor is only for information."""
+    groups = [
+        [stretch for stretch in stretches if stretch["edge"] == "start"],
+        *([stretch] for stretch in stretches if stretch["edge"] == "middle"),
+        [stretch for stretch in stretches if stretch["edge"] == "end"],
+    ]
     lacking, minor = [], []
-    for edge in ("start", "end"):
-        found = [stretch for stretch in stretches if stretch["edge"] == edge]
+    for found in groups:
         if sum(s["end_sec"] - s["start_sec"] for s in found) >= SILENT_DUB_BY_HAND_SEC:
-            lacking.append({"edge": edge, "start_sec": found[0]["start_sec"],
+            lacking.append({"edge": found[0]["edge"], "start_sec": found[0]["start_sec"],
                             "end_sec": found[-1]["end_sec"]})
         else:
             minor += found

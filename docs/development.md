@@ -85,6 +85,7 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 | `shifted_ms` | How far each stretch out of place is from the delay (`[-300]`; `[]` for none) |
 | `uncovered` | Which edges have sound the dub lacks once corrected (`["start"]`, `["end"]`, ...) |
 | `leftover` | Which edges have dub sound where the reference is still silent (`["start"]`, ...) |
+| `silent_dub` | Where the dub is silent under sound of the reference (`["start"]`, `["middle"]`, `["end"]`, ...) |
 | `both_ways` | Also run with reference and dubbed swapped, expecting the mirrored answer |
 
 The output always shows the edge notes, the stretches found and the sound the dub lacks or has left over, even when a case does not check them, so a warning nobody expected stands out.
@@ -97,6 +98,7 @@ The output always shows the edge notes, the stretches found and the sound the du
 - frame-rate conversions (23.976 -> 25, 24 -> 25, 25 -> 23.976, 23.976 -> 24), one with 1 s of silence added on top and one with 1 s cut
 - jumps (one of 200 ms, one of 1000 ms, several mixed)
 - intros and endings: a 5 s logo, a 75 s recap, a replaced opening, an opening cut by 20 s, a 90 s opening removed, replaced end credits (to the end of the file, and followed by content both share)
+- the dub silent for 15 s in the middle
 - unrelated audio
 
 ```bash

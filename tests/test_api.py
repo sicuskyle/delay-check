@@ -400,11 +400,14 @@ class TestRun:
 
         monkeypatch.setattr(api, "uncovered_sound", record_uncovered)
         monkeypatch.setattr(api, "leftover_sound", lambda files, start, end: [])
-        self.silent_dub_calls = []
-        monkeypatch.setattr(
-            api, "silent_dub_sound",
-            lambda files, *args: self.silent_dub_calls.append(args) or [],
-        )
+        monkeypatch.setattr(api, "_common_span", lambda files, delay_ms: (0.0, 3600.0))
+        self.silent_dub, self.silent_dub_calls = [], []
+
+        async def silent_dub(files, stretches, should_stop=None):
+            self.silent_dub_calls.append(stretches)
+            return self.silent_dub
+
+        monkeypatch.setattr(api, "silent_dub_sound", silent_dub)
 
     @pytest.mark.asyncio
     async def test_a_jump_says_whether_it_is_a_scene(self, monkeypatch):
@@ -545,7 +548,23 @@ class TestRun:
         await api.run("ref.wav", "dub.wav")
 
         # The pause the jump inserts (2 s) is left out too.
-        assert self.silent_dub_calls == [(0, 2000, 3000.0, 3003.0)]
+        assert self.silent_dub_calls == [[(0.0, 3000.0, 0), (3003.0, 3600.0, 2000)]]
+
+    @pytest.mark.asyncio
+    async def test_a_silent_stretch_is_not_also_content_that_differs(self, monkeypatch):
+        constant = [dict(s, Delay=0) for s in self._STEPPED]
+        self._patch(monkeypatch, constant, None)
+
+        async def two_differ(files, delay_ms, should_stop=None):
+            return [(600.0, 680.0), (1200.0, 1260.0)], []
+
+        monkeypatch.setattr(api, "sweep_content", two_differ)
+        self.silent_dub = [{"edge": "middle", "start_sec": 612.0, "end_sec": 664.0}]
+
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.silent_dub == self.silent_dub
+        assert result.differing == [{"start_sec": 1200.0, "end_sec": 1260.0}]
 
     @pytest.mark.asyncio
     async def test_sound_the_dub_lacks_is_not_checked_without_a_correction(self, monkeypatch):

@@ -171,7 +171,7 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_leftover is not None and leftover != expected_leftover:
         return "FAIL", f"expected leftover edges {expected_leftover}, got {found}"
 
-    # And for sound near an edge the dub is silent under.
+    # And for sound the dub is silent under.
     silent_dub = [stretch["edge"] for stretch in result.silent_dub]
     if silent_dub:
         found += ", silent dub " + ", ".join(
@@ -179,7 +179,7 @@ def run_case(case: dict) -> tuple[str, str]:
         )
     expected_silent_dub = case.get("silent_dub")
     if expected_silent_dub is not None and silent_dub != expected_silent_dub:
-        return "FAIL", f"expected silent dub edges {expected_silent_dub}, got {found}"
+        return "FAIL", f"expected silent dub {expected_silent_dub}, got {found}"
 
     return "PASS", found
 

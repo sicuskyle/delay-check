@@ -202,7 +202,8 @@ def _silent_dub_lines(result: AnalysisResult) -> list[str]:
     return [
         f"The reference has sound at {ms_to_timestamp(sec_to_ms(stretch['start_sec']))} - "
         f"{ms_to_timestamp(sec_to_ms(stretch['end_sec']))} while the dub is silent. "
-        "If it is a recap, a logo or credits, add it to the dub by hand."
+        + ("The dub lacks that part: add it by hand." if stretch["edge"] == "middle"
+           else "If it is a recap, a logo or credits, add it to the dub by hand.")
         for stretch in lacking
     ] + [
         f"For information: the reference has sound at "

@@ -90,6 +90,17 @@ CASES += [
     ("outro_replaced_40s", "constant", [(3045, -40000), (3045, 40000, FOREIGN)], None),
 ]
 
+# The dub silent for a while in the middle, everything else in place.
+CASES += [
+    ("silent_middle_15s", "constant", [(1800, -15000), (1800, 15000)], None),
+]
+
+# Where the dub should be reported as silent under sound of the reference.
+# Only checked for the cases listed.
+SILENT_DUB = {
+    "silent_middle_15s": ["middle"],
+}
+
 # Which edges the analysis should report as not matching. Only checked for
 # the cases listed. outro_replaced_60s is left out: with the same content
 # right after the credits, its ending matches, and 60 s that do not match in
@@ -255,6 +266,8 @@ def main() -> int:
         case.update(expected_for(verdict, edits, args.base_delay_ms))
         if name in UNMATCHED_EDGES:
             case["unmatched_edges"] = UNMATCHED_EDGES[name]
+        if name in SILENT_DUB:
+            case["silent_dub"] = SILENT_DUB[name]
         if verdict == "constant":
             case["differing"] = DIFFERING.get(name, 0)
         if tempo is not None:

@@ -221,6 +221,21 @@ class TestDelayCheckOutcomes:
         assert out.count("does not affect the result") == 1
 
     @pytest.mark.asyncio
+    async def test_a_silence_in_the_middle_is_to_be_filled_by_hand(self, monkeypatch, capsys):
+        _patch_pipeline(
+            monkeypatch, Verdict.CONSTANT, median_delay_ms=0,
+            correlated_delays=[0] * 7, confidence_percent=100.0,
+            silent_dub=[{"edge": "middle", "start_sec": 600.0, "end_sec": 630.0}],
+        )
+
+        await cli.delay_check()
+
+        out = _printed(capsys)
+        assert "Note: the reference has sound at 00:10:00.000 - 00:10:30.000 while" in out
+        assert "The dub lacks that part: add it by hand." in out
+        assert "recap" not in out
+
+    @pytest.mark.asyncio
     async def test_sound_left_over_in_the_dub_is_pointed_out(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.CONSTANT, median_delay_ms=-5000,

@@ -15,9 +15,9 @@ from delay_check.drift import (
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
-    SCENE_JUMP_MS, _Files, edge_matches, jumps_out_of_order, leftover_sound,
-    locate_steps, needs_patch, silent_dub_sound, sweep_between_jumps, sweep_content,
-    uncovered_sound,
+    PROBE_SEC, SCENE_JUMP_MS, _common_span, _Files, edge_matches, jumps_out_of_order,
+    leftover_sound, locate_steps, needs_patch, silent_dub_sound, sweep_between_jumps,
+    sweep_content, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -114,10 +114,10 @@ class AnalysisResult:
     # Also has "dub_start_sec"/"dub_end_sec" in the dub file as it is; see
     # localization.leftover_sound.
     leftover: list[dict] = field(default_factory=list)
-    # Sound the reference has near an edge while the dub, which is there, is
-    # silent. It does not change the delay; when short it is only for
-    # information (see localization.split_silent_dub).
-    # {"edge", "start_sec", "end_sec"} in the reference; see
+    # Sound the reference has while the dub, which is there, is silent. It
+    # does not change the delay; when short it is only for information (see
+    # localization.split_silent_dub). {"edge", "start_sec", "end_sec"} in the
+    # reference, "edge" also being "middle"; see
     # localization.silent_dub_sound.
     silent_dub: list[dict] = field(default_factory=list)
     # How long the reference's audio track lasts, in seconds: the length of
@@ -433,20 +433,37 @@ def _applied_delays(result: AnalysisResult) -> tuple[float, float, float] | None
     return None
 
 
-def _jump_limits(result: AnalysisResult) -> tuple[float | None, float | None]:
-    """Where, in the reference, the first jump can start and the last one
-    can end, the pause it inserts included: (None, None) without jumps. A
-    jump that was not located only has its window bracket."""
-    if result.verdict not in (Verdict.PROGRESSIVE, Verdict.DRIFT) or result.progressive is None:
-        return None, None
-    steps = result.progressive["steps"]
-    first, last = steps[0], steps[-1]
-    start = first["span_ref_sec"][0] if "span_ref_sec" in first else first["before_time_sec"]
-    end = last["span_ref_sec"][1] if "span_ref_sec" in last else last["after_time_sec"]
-    return start, end + max(last["jump_ms"], 0) / 1000
+def _held_stretches(
+    files: _Files, result: AnalysisResult, start_delay: float,
+) -> list[tuple[float, float, float]]:
+    """(first_sec, last_sec, delay_ms) in the reference of what both files
+    have at each delay, in order: from where one jump can end, the pause it
+    inserts included, to where the next can start. A jump that was not
+    located only has its window bracket. One that leaves nothing in between
+    is still there, with its last before its first."""
+    steps = []
+    if result.verdict is not Verdict.CONSTANT and result.progressive is not None:
+        steps = result.progressive["steps"]
+    stretches = []
+    first, delay = 0.0, start_delay
+    for step in [*steps, None]:
+        begin, finish = _common_span(files, delay)
+        if step is None:
+            stretches.append((max(first, begin), finish, delay))
+            break
+        if "span_ref_sec" in step:
+            low, high = step["span_ref_sec"]
+        else:
+            low, high = step["before_time_sec"], step["after_time_sec"]
+        stretches.append((max(first, begin), min(low, finish), delay))
+        first = high + max(step["jump_ms"], 0) / 1000
+        delay += step["jump_ms"]
+    return stretches
 
 
-def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
+async def _check_uncovered(
+    ref_sample, dub_sample, result: AnalysisResult, should_stop=None,
+) -> None:
     """Fills result.uncovered, result.leftover and result.silent_dub (see
     localization.uncovered_sound, leftover_sound and silent_dub_sound)."""
     delays = _applied_delays(result)
@@ -456,8 +473,18 @@ def _check_uncovered(ref_sample, dub_sample, result: AnalysisResult) -> None:
     files = _Files(ref_sample, dub_sample, ratio)
     result.uncovered = uncovered_sound(files, start_delay, end_delay)
     result.leftover = leftover_sound(files, start_delay, end_delay)
-    first_jump, last_jump = _jump_limits(result)
-    result.silent_dub = silent_dub_sound(files, start_delay, end_delay, first_jump, last_jump)
+    result.silent_dub = await silent_dub_sound(
+        files, _held_stretches(files, result, start_delay), should_stop
+    )
+    # The sweep sees a long silence too, as content that differs, up to a
+    # probe further on either side. One note is enough.
+    result.differing = [
+        stretch for stretch in result.differing if not any(
+            silent["start_sec"] - PROBE_SEC <= stretch["start_sec"]
+            and stretch["end_sec"] <= silent["end_sec"] + PROBE_SEC
+            for silent in result.silent_dub
+        )
+    ]
 
 
 async def _drop_explained_edges(ref_sample, dub_sample, result: AnalysisResult) -> None:
@@ -615,7 +642,7 @@ async def run(
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
         await _check_jumps(ref_sample, dub_sample, result, should_stop)
-        _check_uncovered(ref_sample, dub_sample, result)
+        await _check_uncovered(ref_sample, dub_sample, result, should_stop)
         await _drop_explained_edges(ref_sample, dub_sample, result)
     except AudioProcessingError as e:
         logging.error(f"Could not check the intro, the ending or the content: {e}")

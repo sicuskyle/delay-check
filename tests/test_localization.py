@@ -708,35 +708,124 @@ class TestSilentDubSound:
             audio[int(start * SR):int(end * SR)] = 0.0
         return audio
 
-    def test_sound_near_the_end_the_dub_is_silent_under(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_sound_near_the_end_the_dub_is_silent_under(self, tmp_path):
         ref = _programme(200.0)
         files = self._files(tmp_path, ref, self._muted(ref, (190.0, 195.0)))
 
-        [stretch] = silent_dub_sound(files, 0.0, 0.0)
+        [stretch] = await silent_dub_sound(files, [(0.0, 200.0, 0.0)])
 
         assert stretch["edge"] == "end"
         assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx(
             (190.0, 195.0), abs=0.1
         )
 
-    def test_the_middle_and_short_gaps_are_not_reported(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_short_silences_are_not_reported(self, tmp_path):
         ref = _programme(200.0)
-        files = self._files(tmp_path, ref, self._muted(ref, (90.0, 100.0), (190.0, 190.6)))
+        files = self._files(tmp_path, ref, self._muted(ref, (90.0, 93.0), (190.0, 190.6)))
 
-        assert silent_dub_sound(files, 0.0, 0.0) == []
+        assert await silent_dub_sound(files, [(0.0, 200.0, 0.0)]) == []
 
-    def test_silence_in_both_is_not_reported(self, tmp_path):
-        ref = self._muted(_programme(200.0), (5.0, 10.0), (190.0, 195.0))
+    @pytest.mark.asyncio
+    async def test_a_silence_in_the_middle(self, tmp_path):
+        # In the reference, 2 s later than in the dub.
+        ref = _programme(202.0)
+        files = self._files(tmp_path, ref, self._muted(ref[2 * SR:], (90.0, 100.0)))
 
-        assert silent_dub_sound(self._files(tmp_path, ref, ref), 0.0, 0.0) == []
+        [stretch] = await silent_dub_sound(files, [(2.0, 202.0, 2000.0)])
 
-    def test_nothing_before_the_last_jump_is_reported(self, tmp_path):
-        # The end delay does not hold before the last jump.
+        assert stretch["edge"] == "middle"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx(
+            (92.0, 102.0), abs=0.1
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_the_sound_under_a_silence_in_the_middle_counts(self, tmp_path):
+        # 10 s of silence, with 3 s of sound under it in one and 6 in the
+        # other, in pieces.
+        for quiet, expected in ([(93.0, 100.0)], []), ([(92.0, 94.0), (96.0, 98.0)], [(90, 100)]):
+            ref = self._muted(_programme(200.0), *quiet)
+            files = self._files(tmp_path, ref, self._muted(ref, (90.0, 100.0)))
+
+            found = await silent_dub_sound(files, [(0.0, 200.0, 0.0)])
+
+            assert [(round(s["start_sec"]), round(s["end_sec"])) for s in found] == expected
+
+    @pytest.mark.asyncio
+    async def test_a_silence_that_leaves_the_start_is_one(self, tmp_path):
+        # 7 s of it in the first 60 s and 7 after: neither half is much.
         ref = _programme(200.0)
-        files = self._files(tmp_path, ref, self._muted(ref, (160.0, 165.0)))
+        files = self._files(tmp_path, ref, self._muted(ref, (53.0, 67.0)))
 
-        assert silent_dub_sound(files, 0.0, 0.0, 150.0, 170.0) == []
-        assert len(silent_dub_sound(files, 0.0, 0.0, 150.0, 155.0)) == 1
+        [stretch] = await silent_dub_sound(files, [(0.0, 200.0, 0.0)])
+
+        assert stretch["edge"] == "start"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx((53.0, 67.0), abs=0.1)
+        assert split_silent_dub([stretch]) == ([stretch], [])
+
+    @pytest.mark.asyncio
+    async def test_a_silence_across_two_blocks_is_one(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(localization, "SILENCE_BLOCK_SEC", 7.0)
+        ref = _programme(200.0)
+        files = self._files(tmp_path, ref, self._muted(ref, (90.0, 110.0)))
+
+        [stretch] = await silent_dub_sound(files, [(0.0, 200.0, 0.0)])
+
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx((90.0, 110.0), abs=0.1)
+
+    @pytest.mark.asyncio
+    async def test_a_silence_in_a_dub_at_another_speed(self, tmp_path):
+        # The dub plays 25/24 faster: 96 to 105.6 s in it is 100 to 110 s.
+        ratio = 25 / 24
+        ref = _programme(200.0)
+        faster = np.interp(np.arange(0, len(ref), ratio), np.arange(len(ref)), ref)
+        files = self._files(tmp_path, ref, self._muted(faster, (96.0, 105.6)))
+        files = _Files(files.ref, files.dub, ratio)
+
+        [stretch] = await silent_dub_sound(files, [(0.0, 200.0, 0.0)])
+
+        assert stretch["edge"] == "middle"
+        assert (stretch["start_sec"], stretch["end_sec"]) == pytest.approx(
+            (100.0, 110.0), abs=0.1
+        )
+
+    @pytest.mark.asyncio
+    async def test_silence_in_both_is_not_reported(self, tmp_path):
+        ref = self._muted(_programme(200.0), (5.0, 10.0), (90.0, 100.0), (190.0, 195.0))
+
+        files = self._files(tmp_path, ref, ref)
+        assert await silent_dub_sound(files, [(0.0, 200.0, 0.0)]) == []
+
+    @pytest.mark.asyncio
+    async def test_a_jump_is_not_a_silent_dub(self, tmp_path):
+        # Neither delay holds next to the jump, wherever it is.
+        ref = _programme(200.0)
+        for start, last in ((160.0, 170.0), (90.0, 100.0)):
+            files = self._files(tmp_path, ref, self._muted(ref, (start, start + 5)))
+
+            async def found(end_of_the_jump):
+                return await silent_dub_sound(
+                    files, [(0.0, start - 5, 0.0), (end_of_the_jump, 200.0, 0.0)]
+                )
+
+            assert await found(last) == []
+            assert len(await found(start - 5)) == 1
+
+    @pytest.mark.asyncio
+    async def test_can_be_cancelled(self, tmp_path):
+        ref = _programme(130.0)
+        with pytest.raises(AnalysisCancelled):
+            await silent_dub_sound(
+                self._files(tmp_path, ref, ref), [(0.0, 130.0, 0.0)], lambda: True
+            )
+
+    def test_two_short_ones_in_the_middle_are_not_added_up(self):
+        short = [{"edge": "middle", "start_sec": t, "end_sec": t + 5} for t in (600.0, 900.0)]
+        long = {"edge": "middle", "start_sec": 1200.0, "end_sec": 1210.0}
+
+        assert split_silent_dub(short) == ([], short)
+        assert split_silent_dub([*short, long]) == ([long], short)
 
     def test_a_short_logo_is_told_from_a_recap(self):
         logo = {"edge": "end", "start_sec": 2700.0, "end_sec": 2705.0}
