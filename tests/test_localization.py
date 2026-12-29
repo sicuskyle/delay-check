@@ -1059,6 +1059,28 @@ class TestJoinSplitJumps:
         assert await _join_split_jumps(None, steps) == steps
 
     @pytest.mark.asyncio
+    async def test_no_jump_when_the_delay_comes_back(self, monkeypatch):
+        # Dialogue reads -175 at the window and near it, never for long.
+        self._probes(monkeypatch, lambda t: -175 if t in (140, 200, 230, 240) else 0)
+        steps = self._steps(0, -175, 1)
+        following = {
+            "before_time_sec": 450.0, "after_time_sec": 600.0,
+            "before_delay_ms": 1, "after_delay_ms": 380, "jump_ms": 379,
+        }
+
+        assert await _join_split_jumps(None, steps) == []
+        # The next jump starts from the delay that held.
+        joined = await _join_split_jumps(None, [*steps, following])
+        assert joined == [{**following, "before_delay_ms": 0, "jump_ms": 380}]
+
+    @pytest.mark.asyncio
+    async def test_a_stretch_that_leaves_the_delay_and_holds_is_kept(self, monkeypatch):
+        self._probes(monkeypatch, lambda t: -175 if 180 <= t <= 220 else 0)
+        steps = self._steps(0, -175, 0)
+
+        assert await _join_split_jumps(None, steps) == steps
+
+    @pytest.mark.asyncio
     async def test_two_large_jumps_are_not_even_probed(self, monkeypatch):
         centers = self._probes(monkeypatch, lambda t: 0)
         steps = self._steps(0, 2000, 4000)

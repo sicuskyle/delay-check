@@ -410,6 +410,38 @@ class TestRun:
         monkeypatch.setattr(api, "silent_dub_sound", silent_dub)
 
     @pytest.mark.asyncio
+    async def test_not_constant_when_no_jump_is_left(self, monkeypatch):
+        async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
+            return []
+
+        self._patch(monkeypatch, self._STEPPED, locate)
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.NOT_CONSTANT
+        assert result.progressive is None
+
+    @pytest.mark.asyncio
+    async def test_the_total_is_that_of_the_jumps_left(self, monkeypatch):
+        async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
+            return [dict(progressive["steps"][0], jump_ms=1990)]
+
+        self._patch(monkeypatch, self._STEPPED, locate)
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.progressive["total_jump_ms"] == 1990
+
+    def test_only_the_speed_is_left_without_jumps_on_a_conversion(self):
+        result = AnalysisResult(
+            segments=[], verdict=Verdict.DRIFT, drift={"ratio": 1.04},
+            progressive={"start_delay_ms": 120.4, "steps": [{}], "total_jump_ms": 180},
+        )
+        api._set_steps(result, [])
+
+        assert result.verdict is Verdict.DRIFT
+        assert result.progressive is None
+        assert result.drift["delay_after_tempo_ms"] == 120
+
+    @pytest.mark.asyncio
     async def test_a_jump_says_whether_it_is_a_scene(self, monkeypatch):
         async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
             return [dict(s, ref_sec=200.0, dub_sec=200.0) for s in progressive["steps"]]

@@ -602,6 +602,21 @@ async def measure(
     return segments, speed
 
 
+def _set_steps(result: AnalysisResult, steps: list[dict]) -> None:
+    """Puts the located jumps in the result. None is left when the delay the
+    windows saw always came back to where it was: those windows are off, and
+    the delay does not jump."""
+    if steps:
+        result.progressive["steps"] = steps
+        result.progressive["total_jump_ms"] = sum(step["jump_ms"] for step in steps)
+        return
+    if result.verdict is Verdict.DRIFT:
+        result.drift["delay_after_tempo_ms"] = int(round(result.progressive["start_delay_ms"]))
+    else:
+        result.verdict = Verdict.NOT_CONSTANT
+    result.progressive = None
+
+
 async def run(
     ref_sample: Path,
     dub_sample: Path,
@@ -625,12 +640,13 @@ async def run(
         ratio = result.drift["ratio"] if result.verdict is Verdict.DRIFT else 1.0
         _stage(on_stage, STAGE_JUMPS)
         try:
-            result.progressive["steps"] = await locate_steps(
+            steps = await locate_steps(
                 ref_sample, dub_sample, result.progressive, should_stop=should_stop,
                 ratio=ratio,
             )
+            _set_steps(result, steps)
             files = _Files(ref_sample, dub_sample, ratio)
-            for step in result.progressive["steps"]:
+            for step in steps:
                 step["patch"] = needs_patch(files, step)
         except AudioProcessingError as e:
             # The verdict stands without the exact points; the steps keep

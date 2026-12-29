@@ -35,6 +35,7 @@ import numpy as np
 
 from delay_check.commons import AnalysisCancelled, run_in_threads
 from delay_check.config import get_config
+from delay_check.drift import DEFAULT_STEP_TOLERANCE_MS
 from delay_check.fgp import compute_fingerprint, find_offset_fgp, offset_fgp, stretch_frames
 from delay_check.utils import load_audio_sf, get_duration, ms_to_seconds
 from delay_check.windowing import _window_delay_ms
@@ -113,6 +114,9 @@ BESIDE_DEPTH = 3    # a jump is split in two at most this many times over
 OFF_WINDOW_MAX_MS = 350
 OFF_WINDOW_PROBES_SEC = tuple(range(-60, 61, 10))
 OFF_WINDOW_MIN_PROBES = 2
+# Probes in a row, with none at another delay in between, that say a stretch
+# between two equal delays is real: dialogue does not hold a delay that long.
+OFF_WINDOW_HELD_PROBES = 3
 
 # Sweep for content that differs (see sweep_content): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
@@ -1251,6 +1255,11 @@ async def _without_off_window(files: _Files, first: dict, second: dict, should_s
     before them is gone by then. So the window was off when, of the two, the
     one it is close to shows on the wrong side of where the window's own
     delay does.
+
+    When the delay comes back to what it was, both show on both sides and
+    the order tells nothing. Then the window was off unless its delay holds
+    (OFF_WINDOW_HELD_PROBES); what is left is a jump of about 0, for the
+    caller to drop.
     """
     before, own, after = (
         first["before_delay_ms"], first["after_delay_ms"], second["after_delay_ms"],
@@ -1280,6 +1289,14 @@ async def _without_off_window(files: _Files, first: dict, second: dict, should_s
     )
     if not was_off:
         return None
+    if abs(after - before) <= DEFAULT_STEP_TOLERANCE_MS:
+        others = [center for center in (*at_before, *at_after) if at_own[0] < center < at_own[-1]]
+        held = max(
+            sum(low <= center <= high for center in at_own)
+            for low, high in zip([at_own[0], *sorted(others)], [*sorted(others), at_own[-1]])
+        )
+        if held >= OFF_WINDOW_HELD_PROBES:
+            return None
     joined = {
         **first, "after_time_sec": second["after_time_sec"], "after_delay_ms": after,
         "jump_ms": after - before,
@@ -1295,15 +1312,24 @@ async def _without_off_window(files: _Files, first: dict, second: dict, should_s
 
 async def _join_split_jumps(files: _Files, steps: list[dict], should_stop=None) -> list[dict]:
     """The steps, with each two that meet at a window that was off made one
-    (see _without_off_window)."""
-    joined = steps[:1]
-    for step in steps[1:]:
-        last = joined[-1]
+    (see _without_off_window), or none when the delay came back to what it
+    was: the next jump then starts from there."""
+    joined = []
+    held_ms = None    # the delay before a jump that turned out not to be one
+    for step in steps:
+        if held_ms is not None:
+            step = {
+                **step, "before_delay_ms": held_ms, "jump_ms": step["after_delay_ms"] - held_ms,
+            }
+            held_ms = None
         one = None
-        if last["after_time_sec"] == step["before_time_sec"]:
-            one = await _without_off_window(files, last, step, should_stop)
+        if joined and joined[-1]["after_time_sec"] == step["before_time_sec"]:
+            one = await _without_off_window(files, joined[-1], step, should_stop)
         if one is None:
             joined.append(step)
+        elif abs(one["jump_ms"]) <= DEFAULT_STEP_TOLERANCE_MS:
+            joined.pop()
+            held_ms = one["before_delay_ms"]
         else:
             joined[-1] = one
     return joined
