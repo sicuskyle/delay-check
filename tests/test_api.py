@@ -421,6 +421,22 @@ class TestRun:
         assert result.progressive is None
 
     @pytest.mark.asyncio
+    async def test_judged_again_with_the_windows_measured_again(self, monkeypatch):
+        async def locate(*args, **kwargs):
+            raise AssertionError("there is no jump left to locate")
+
+        async def recheck(ref_sample, dub_sample, segments, progressive, should_stop=None):
+            assert len(progressive["steps"]) == 1
+            return [dict(s, Delay=0) for s in segments]
+
+        self._patch(monkeypatch, self._STEPPED, locate)
+        monkeypatch.setattr(api, "recheck_windows", recheck)
+        result = await api.run("ref.wav", "dub.wav")
+
+        assert result.verdict is Verdict.CONSTANT
+        assert [s["Delay"] for s in result.segments] == [0] * 8
+
+    @pytest.mark.asyncio
     async def test_the_total_is_that_of_the_jumps_left(self, monkeypatch):
         async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
             return [dict(progressive["steps"][0], jump_ms=1990)]

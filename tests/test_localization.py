@@ -7,9 +7,8 @@ import soundfile as sf
 from delay_check import localization
 from delay_check.localization import (
     _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_step, locate_steps, needs_patch, silent_dub_sound, split_silent_dub,
-    split_step,
-    sweep_between_jumps, sweep_content, switch_scores,
+    leftover_sound, locate_step, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
+    split_silent_dub, split_step, sweep_between_jumps, sweep_content, switch_scores,
     switch_span, uncovered_sound, uninformative_span,
 )
 from delay_check.commons import AnalysisCancelled
@@ -983,6 +982,112 @@ class TestScenesCloseTogether:
         progressive = {"steps": [self._step(40.0, 200.0, 0.0, 2000.0)]}
 
         assert len(await locate_steps(files.ref, files.dub, progressive)) == 1
+
+
+class TestRecheckWindows:
+    """Windows every 200 s, 60 s long, their middles at 100, 300 and 500 s;
+    the one at 300 s scored low and makes a small jump."""
+
+    @staticmethod
+    def _segments(*delays, score=22.0):
+        return [
+            {
+                "StartSec": 70.0 + 200 * i, "EndSec": 130.0 + 200 * i, "Start": "", "End": "",
+                "Delay": delay, "Score": score if i == 1 else 60.0, "Retried": False,
+                "Partial": False, "Reliable": True,
+            }
+            for i, delay in enumerate(delays)
+        ]
+
+    @staticmethod
+    def _steps(segments):
+        middles = [(s["StartSec"] + s["EndSec"]) / 2 for s in segments]
+        return {"steps": [
+            {
+                "before_time_sec": middles[i], "after_time_sec": middles[i + 1],
+                "jump_ms": b["Delay"] - a["Delay"],
+            }
+            for i, (a, b) in enumerate(zip(segments, segments[1:]))
+            if abs(b["Delay"] - a["Delay"]) > 100
+        ]}
+
+    async def _recheck(self, monkeypatch, segments, delay_at, score_at=lambda center: 50.0):
+        self.probed = []
+
+        def measure(files, center, low_ms, high_ms, length_sec=20.0):
+            self.probed.append((center, length_sec))
+            return delay_at(center), score_at(center)
+
+        monkeypatch.setattr(localization, "_measure", measure)
+        monkeypatch.setattr(
+            localization, "_Files", lambda ref, dub: SimpleNamespace(ref_sec=600.0)
+        )
+        return await recheck_windows("ref", "dub", segments, self._steps(segments))
+
+    @pytest.mark.asyncio
+    async def test_a_window_off_over_dialogue_is_measured_beside(self, monkeypatch):
+        segments = self._segments(1048, 570, 966)
+        # Dialogue swings; from 320 s on there is shared sound.
+        spoken = {240: 663, 250: 834, 260: 885, 270: 620, 280: 601, 290: 607, 300: 552, 310: 554}
+        found = await self._recheck(
+            monkeypatch, segments, lambda t: spoken.get(t, 993),
+            lambda t: 85.0 if t == 340 else 25.0,
+        )
+
+        assert [s["Delay"] for s in found] == [1048, 993, 966]
+        # Where its delay was seen, not where it was planned.
+        assert (found[1]["StartSec"], found[1]["EndSec"]) == (310.0, 370.0)
+        assert (found[1]["Start"], found[1]["Retried"]) == ("00:05:10.000", True)
+        assert segments[1]["Delay"] == 570
+
+    @pytest.mark.asyncio
+    async def test_a_delay_that_holds_is_kept(self, monkeypatch):
+        # A real stretch at 570, with the next delay as strong beside it.
+        segments = self._segments(1048, 570, 966)
+
+        assert await self._recheck(
+            monkeypatch, segments, lambda t: 570 if 280 <= t <= 310 else 966
+        ) is None
+
+    @pytest.mark.asyncio
+    async def test_marked_when_no_delay_holds(self, monkeypatch):
+        segments = self._segments(1048, 570, 966)
+        found = await self._recheck(monkeypatch, segments, lambda t: 300 + 4 * t)
+
+        assert found == [segments[0], {**segments[1], "Unheld": True}, segments[2]]
+
+    @pytest.mark.asyncio
+    async def test_the_windows_that_back_one_off_are_looked_at_too(self, monkeypatch):
+        # Two over dialogue that agree: only the second one makes the jump.
+        segments = self._segments(619, 617, 990)
+        segments[0]["Score"] = 15.0
+        found = await self._recheck(
+            monkeypatch, segments, lambda t: 1048 if 60 <= t <= 100 else 300 + 4 * t
+        )
+
+        assert [s["Delay"] for s in found] == [1048, 617, 990]
+        assert [bool(s.get("Unheld")) for s in found] == [False, True, False]
+
+    @pytest.mark.asyncio
+    async def test_marked_when_the_window_does_not_measure_the_same(self, monkeypatch):
+        segments = self._segments(1048, 570, 966)
+
+        def scores(center):
+            return 50.0 if self.probed[-1][1] == 20.0 else 15.0
+
+        found = await self._recheck(monkeypatch, segments, lambda t: 993, scores)
+
+        assert found[1] == {**segments[1], "Unheld": True}
+
+    @pytest.mark.parametrize("segments", [
+        _segments(0, 2000, 4000),              # pauses of seconds
+        _segments(1048, 570, 966, score=45.0),  # a window that correlates well
+        _segments(1000, 1010, 1020),           # no jump at all
+    ])
+    @pytest.mark.asyncio
+    async def test_the_rest_take_no_time(self, monkeypatch, segments):
+        assert await self._recheck(monkeypatch, segments, lambda t: 0) is None
+        assert self.probed == []
 
 
 class TestJoinSplitJumps:

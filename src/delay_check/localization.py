@@ -37,7 +37,9 @@ from delay_check.commons import AnalysisCancelled, run_in_threads
 from delay_check.config import get_config
 from delay_check.drift import DEFAULT_STEP_TOLERANCE_MS
 from delay_check.fgp import compute_fingerprint, find_offset_fgp, offset_fgp, stretch_frames
-from delay_check.utils import load_audio_sf, get_duration, ms_to_seconds
+from delay_check.utils import (
+    get_duration, load_audio_sf, ms_to_seconds, ms_to_timestamp, sec_to_ms,
+)
 from delay_check.windowing import _window_delay_ms
 
 
@@ -117,6 +119,16 @@ OFF_WINDOW_MIN_PROBES = 2
 # Probes in a row, with none at another delay in between, that say a stretch
 # between two equal delays is real: dialogue does not hold a delay that long.
 OFF_WINDOW_HELD_PROBES = 3
+
+# A window that scores less than this and makes a jump of at most this many ms
+# is checked with the same probes before the jump is believed (see
+# recheck_windows). On a real dub with little shared sound, dialogue put
+# windows that scored 21 to 26 up to 420 ms off, and the probes beside them
+# scored up to 89 at the right delay.
+DOUBTFUL_SCORE = 30
+DOUBTFUL_JUMP_MS = 500
+# How many places to measure the window again at, best first.
+RECHECK_PLACES = 3
 
 # Sweep for content that differs (see sweep_content): how far (s) to
 # either side of the delay each probe searches, how far (ms) from the delay
@@ -1065,18 +1077,20 @@ async def locate_step(
     }
 
 
-def _measure(files: _Files, center: float, low_ms: float, high_ms: float) -> tuple[float, float]:
-    """(delay_ms, score) of PROBE_SEC of the reference around center,
+def _measure(
+    files: _Files, center: float, low_ms: float, high_ms: float, length_sec: float = PROBE_SEC,
+) -> tuple[float, float]:
+    """(delay_ms, score) of length_sec of the reference around center,
     searching every delay from low_ms to high_ms and a second beyond."""
-    ref_start = center - PROBE_SEC / 2
+    ref_start = center - length_sec / 2
     margin = 1.0
     dub_start = ref_start - high_ms / 1000 - margin
-    dub_len = PROBE_SEC + (high_ms - low_ms) / 1000 + 2 * margin
+    dub_len = length_sec + (high_ms - low_ms) / 1000 + 2 * margin
     lag_ms, score = offset_fgp(
-        files.ref_audio(ref_start, PROBE_SEC), files.dub_audio(dub_start, dub_len),
+        files.ref_audio(ref_start, length_sec), files.dub_audio(dub_start, dub_len),
         verbose=False, min_overlap_fraction=0.9, dub_stretch=files.ratio,
     )
-    return _window_delay_ms(ref_start, dub_start, lag_ms, PROBE_SEC, 1.0), score
+    return _window_delay_ms(ref_start, dub_start, lag_ms, length_sec, 1.0), score
 
 
 def _measure_dub(
@@ -1243,6 +1257,117 @@ async def split_step(files: _Files, step: dict, should_stop=None) -> list[dict]:
     ]
 
 
+def _longest_run(centers: list[float], others: list[float]) -> int:
+    """The most of centers, in order, with none of others in between."""
+    longest = run = 0
+    for i, center in enumerate(centers):
+        apart = i and any(centers[i - 1] < other < center for other in others)
+        run = 1 if apart else run + 1
+        longest = max(longest, run)
+    return longest
+
+
+async def _measured_beside(
+    files: _Files, window: dict, low_ms: float, high_ms: float, should_stop=None,
+) -> dict | None:
+    """The window measured again close by, when its own delay does not hold
+    there and another does; marked "Unheld" when none does, so that it is no
+    evidence on its own (see confidence.mark_reliable); None when its delay
+    holds.
+
+    A delay holds when OFF_WINDOW_HELD_PROBES probes agree on it: for the
+    window's own, in a row. Dialogue swings from one probe to the next
+    instead. The new window is centred on the best of the probes that agree
+    and has to measure what they do, so where it starts and ends is where its
+    delay was seen, and a real jump next to it stays between two windows.
+    """
+    length = window["EndSec"] - window["StartSec"]
+    middle = window["StartSec"] + length / 2
+    centers = [
+        middle + offset for offset in OFF_WINDOW_PROBES_SEC
+        if length / 2 <= middle + offset <= files.ref_sec - length / 2
+    ]
+    measured = await run_in_threads(
+        lambda center: _measure(files, center, low_ms, high_ms), centers, should_stop
+    )
+    threshold = get_config().confidence_threshold
+    probes = [
+        (center, delay, score) for center, (delay, score) in zip(centers, measured)
+        if score >= threshold
+    ]
+    own = [c for c, d, _ in probes if abs(d - window["Delay"]) <= SPLIT_AGREE_MS]
+    others = [c for c, d, _ in probes if abs(d - window["Delay"]) > SPLIT_AGREE_MS]
+    if _longest_run(own, others) >= OFF_WINDOW_HELD_PROBES:
+        return None
+    agreeing = max(
+        ([p for p in probes if abs(p[1] - delay) <= SPLIT_AGREE_MS] for _, delay, _ in probes),
+        key=lambda group: (len(group), sum(score for *_, score in group)), default=[],
+    )
+    unheld = {**window, "Unheld": True}
+    if len(agreeing) < OFF_WINDOW_HELD_PROBES:
+        return unheld
+    held_ms = float(np.median([delay for _, delay, _ in agreeing]))
+    best = sorted(agreeing, key=lambda probe: -probe[2])[:RECHECK_PLACES]
+    again = await run_in_threads(
+        lambda probe: _measure(files, probe[0], low_ms, high_ms, length), best, should_stop
+    )
+    for (center, _, _), (delay, score) in zip(best, again):
+        if score > window["Score"] and abs(delay - held_ms) <= PROBE_TOLERANCE_MS / 2:
+            start, end = center - length / 2, center + length / 2
+            return {
+                **window, "StartSec": start, "EndSec": end,
+                "Start": ms_to_timestamp(sec_to_ms(start)), "End": ms_to_timestamp(sec_to_ms(end)),
+                "Delay": delay, "Score": score, "Retried": True, "Partial": False,
+            }
+    return unheld
+
+
+async def recheck_windows(
+    ref_sample, dub_sample, segments: list[dict], progressive: dict, should_stop=None,
+) -> list[dict] | None:
+    """The windows, with those that dialogue put off measured again next to
+    where they were, or marked (see _measured_beside); None when none changed.
+
+    Only the ones that make a small jump while scoring low are looked at:
+    dialogue moves a window by hundreds of ms at most, so the pauses of a
+    second or more of an ordinary episode take no time. When the delay of one
+    does not hold, those that measured the same are looked at too, since each
+    is what makes the other count.
+    """
+    ends = set()
+    for step in progressive["steps"]:
+        if abs(step["jump_ms"]) <= DOUBTFUL_JUMP_MS:
+            ends |= {step["before_time_sec"], step["after_time_sec"]}
+    reliable = [i for i, s in enumerate(segments) if s["Reliable"]]
+    doubtful = [i for i in reliable if segments[i]["Score"] < DOUBTFUL_SCORE]
+    # The same middle drift.py gives the ends of a jump.
+    pending = [
+        i for i in doubtful if (segments[i]["StartSec"] + segments[i]["EndSec"]) / 2 in ends
+    ]
+    if not pending:
+        return None
+    files = _Files(ref_sample, dub_sample)
+    checked = list(segments)
+    seen = set(pending)
+    while pending:
+        i = pending.pop(0)
+        window, place = segments[i], reliable.index(i)
+        near = [segments[j]["Delay"] for j in reliable[max(place - 1, 0):place + 2]]
+        again = await _measured_beside(files, window, min(near), max(near), should_stop)
+        if again is None:
+            continue
+        checked[i] = again
+        same = [
+            j for j in doubtful if j not in seen
+            and abs(segments[j]["Delay"] - window["Delay"]) <= SPLIT_AGREE_MS
+        ]
+        pending += same
+        seen.update(same)
+    if checked == segments:
+        return None
+    return sorted(checked, key=lambda s: s["StartSec"])
+
+
 async def _without_off_window(files: _Files, first: dict, second: dict, should_stop=None):
     """One jump for two that meet at a window which measured wrong, or None
     when that window's delay holds.
@@ -1290,12 +1415,7 @@ async def _without_off_window(files: _Files, first: dict, second: dict, should_s
     if not was_off:
         return None
     if abs(after - before) <= DEFAULT_STEP_TOLERANCE_MS:
-        others = [center for center in (*at_before, *at_after) if at_own[0] < center < at_own[-1]]
-        held = max(
-            sum(low <= center <= high for center in at_own)
-            for low, high in zip([at_own[0], *sorted(others)], [*sorted(others), at_own[-1]])
-        )
-        if held >= OFF_WINDOW_HELD_PROBES:
+        if _longest_run(at_own, [*at_before, *at_after]) >= OFF_WINDOW_HELD_PROBES:
             return None
     joined = {
         **first, "after_time_sec": second["after_time_sec"], "after_delay_ms": after,

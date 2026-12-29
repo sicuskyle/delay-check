@@ -16,8 +16,8 @@ from delay_check.drift import (
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
     PROBE_SEC, SCENE_JUMP_MS, _common_span, _Files, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_steps, needs_patch, silent_dub_sound, sweep_between_jumps,
-    sweep_content, uncovered_sound,
+    leftover_sound, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
+    sweep_between_jumps, sweep_content, uncovered_sound,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -634,6 +634,16 @@ async def run(
         on_stage=on_stage,
     )
     result = evaluate(segments, speed)
+    if result.verdict is Verdict.PROGRESSIVE:
+        # Dialogue can put a window off by as much as a small jump.
+        try:
+            rechecked = await recheck_windows(
+                ref_sample, dub_sample, result.segments, result.progressive, should_stop
+            )
+            if rechecked is not None:
+                result = evaluate(rechecked, speed)
+        except AudioProcessingError as e:
+            logging.error(f"Could not check the doubtful windows: {e}")
     if result.progressive is not None and result.verdict in (Verdict.PROGRESSIVE, Verdict.DRIFT):
         # Jumps on top of a frame-rate conversion are located on the dub
         # with its tempo corrected.

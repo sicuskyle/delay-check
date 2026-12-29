@@ -1,5 +1,5 @@
 from delay_check.confidence import (
-    aggregate_delay, calculate_confidence, _largest_agreement_cluster,
+    aggregate_delay, calculate_confidence, mark_reliable, _largest_agreement_cluster,
 )
 
 
@@ -71,6 +71,29 @@ class TestCalculateConfidenceWithExplicitAnchor:
         with_default = calculate_confidence(delays)
         without_anchor_kwarg = calculate_confidence(delays, anchor=None)
         assert with_default == without_anchor_kwarg
+
+
+class TestAWindowWhoseDelayDidNotHold:
+    @staticmethod
+    def _flags(*windows):
+        segments = [
+            {"Delay": delay, "Score": score, "Unheld": unheld} for delay, score, unheld in windows
+        ]
+        return mark_reliable(segments, 20, 25)
+
+    def test_does_not_count_on_its_own(self):
+        assert self._flags((1000, 50, False), (570, 24, True)) == [True, False]
+
+    def test_counts_when_the_one_beside_it_agrees(self):
+        assert self._flags((1000, 50, False), (1010, 15, True)) == [True, True]
+
+    def test_does_not_count_with_one_further_away(self):
+        assert self._flags((739, 15, True), (1000, 50, False), (743, 33, False)) == [
+            False, True, True,
+        ]
+
+    def test_two_do_not_back_each_other(self):
+        assert self._flags((617, 15, True), (619, 17, True)) == [False, False]
 
 
 class TestAggregateDelay:
