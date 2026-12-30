@@ -436,9 +436,10 @@ def initargs() -> argparse.Namespace:
         "--versions", action="store_true",
         help=(
             "when the files are two different versions (extended, theatrical), also\n"
-            "find each change: its exact point, the scenes to take from the reference\n"
-            "and what else does not match. Takes minutes on a long film; --plan and\n"
-            "--patches do it too"
+            "look for each change: about where it is, the scenes to take from the\n"
+            "reference and what else does not match. A guide to check by hand, as the\n"
+            "two can also be mixed differently. Takes minutes on a long film; --plan\n"
+            "and --patches do it too"
         )
     )
 

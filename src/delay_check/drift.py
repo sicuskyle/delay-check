@@ -327,9 +327,10 @@ def print_versions(progressive: dict, versions: str) -> None:
     for step in progressive["steps"]:
         echo(f"  {describe_change(step)}")
     echo()
-    say("There can be more changes: only some windows of the files were compared. For each "
-        "point, the scenes to take from the reference and what else does not match, add "
-        "--versions (on a long film it takes minutes).")
+    say("There can be more changes: only some windows of the files were compared. Add "
+        "--versions for a guide to them, to check by hand: about where each one is, the "
+        "scenes to take from the reference and what else does not match (on a long film it "
+        "takes minutes).")
 
 
 def print_progressive_delay(progressive: dict, versions: str | None = None) -> None:

@@ -111,7 +111,7 @@ Pick or drag in the reference and dubbed files, choose the audio track if a file
 
 The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
 
-For [two versions of a film](#two-different-versions) the analysis stops at the verdict, and **Analyze versions** finds each change.
+For [two versions of a film](#two-different-versions) the analysis stops at the verdict, and **Analyze versions** gives a guide to each change.
 
 After a constant or progressive delay, **Export plan...** writes the [plan for delay-sync](#plan-for-delay-sync), next to the dub with its name unless you pick another place. For any other verdict it stays disabled, and its tooltip says why. **Export patches...** writes the [scenes to take from the reference](#scenes-only-the-reference-has), when there are any.
 
@@ -217,6 +217,12 @@ TWO DIFFERENT VERSIONS
 ```
 
 These are the changes between windows, so there can be more than are listed, and none has its exact point. Add `--versions` for all of it, as in the sections below: each jump, the scenes to take from the reference and what else does not match. `--plan` and `--patches` need that too, so they do it without being asked. In the GUI, **Analyze versions** appears next to **Analyze** and goes on from there.
+
+That detail is a guide, not a list to apply without looking: check each point by ear or on a spectrogram. Two versions are often mixed again, so near a change:
+
+- the music can go on while the effects move with the picture, and no single delay is right for both;
+- the sound of a scene the dub lacks can fade out over the next one, and in the dub it is cut short;
+- the dub can have a voice the reference does not (someone reading a text on the screen): copying the reference over it erases it.
 
 With fewer changes than that (an opening song or a scene that is missing), or when every scene is under 10 s, the full analysis runs as for any other pair: it is quick, and gives each point.
 

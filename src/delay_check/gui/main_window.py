@@ -231,7 +231,7 @@ class MainWindow(QMainWindow):
         # Only for two versions of a film, where Analyze stops at the verdict.
         self._analyze_versions = QPushButton("Analyze versions")
         self._analyze_versions.setToolTip(
-            "Find each change between the two versions; takes minutes on a long film"
+            "A guide to each change between the two versions; takes minutes on a long film"
         )
         self._analyze_versions.setVisible(False)
         self._analyze_versions.clicked.connect(self._on_analyze_versions)

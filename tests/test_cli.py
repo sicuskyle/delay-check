@@ -319,7 +319,7 @@ class TestDelayCheckOutcomes:
         assert "At the first window the delay is -233 ms" in out
         assert "00:01:00 - 00:02:00 the dub lacks 54.3 s" in out
         assert "00:01:00 - 00:02:00 the reference lacks 12.0 s" in out
-        assert "add --versions" in out
+        assert "Add --versions for a guide" in out
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("asked, detail", [

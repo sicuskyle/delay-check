@@ -81,8 +81,9 @@ def _versions_lines(progressive: dict, versions: str) -> list[str]:
         "between these times of the reference:",
         *(f"    {describe_change(step)}" for step in progressive["steps"]),
         "There can be more changes: only some windows of the files were compared. Press "
-        '"Analyze versions" to find each point, the scenes to take from the reference and '
-        "what else does not match (on a long film it takes minutes).",
+        '"Analyze versions" for a guide to them, to check by hand: about where each one is, '
+        "the scenes to take from the reference and what else does not match (on a long film "
+        "it takes minutes).",
     ]
 
 
