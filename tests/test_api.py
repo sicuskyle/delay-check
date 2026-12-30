@@ -478,10 +478,16 @@ class TestRun:
 
         self._patch(monkeypatch, self._STEPPED, locate)
         monkeypatch.setattr(api, "needs_patch", lambda files, step: step["jump_ms"] == 2000)
+        monkeypatch.setattr(api, "quiet_point", lambda files, step: step["ref_sec"] + 0.5)
+        monkeypatch.setattr(api, "sound_beside", lambda files, steps, i: [(202.0, 203.0)])
 
         result = await api.run("ref.wav", "dub.wav")
 
         assert [step["patch"] for step in result.progressive["steps"]] == [True]
+        [step] = result.progressive["steps"]
+        assert step["beside"] == [(202.0, 203.0)]
+        # Moved to the quiet, in both files.
+        assert (step["ref_sec"], step["dub_sec"]) == (200.5, 200.5)
 
     @pytest.mark.asyncio
     async def test_content_that_differs_is_noted_unless_an_edge_note_covers_it(

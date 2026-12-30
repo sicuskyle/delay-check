@@ -83,14 +83,51 @@ class TestDescribeVersions:
 
 class TestLabelFiles:
     def test_one_label_to_take_and_two_to_place(self):
-        reference, dub = label_files(_result(_PAUSE, _SCENE))
+        reference, dub = label_files(_result(_SCENE))
         assert reference == (
-            "570.773000\t607.975000\tPatch 2: 37.202 s, goes at 00:09:31.796 of the dub\n"
+            "570.773000\t607.975000\tPatch 1: 37.202 s, goes at 00:09:31.796 of the original "
+            "dub\n"
         )
         assert dub.splitlines() == [
-            "571.468000\t572.531000\tPatch 2: anywhere here",
-            "571.796000\t571.796000\tPatch 2: 37.202 s, from 00:09:30.773 of the reference",
+            "571.468000\t572.531000\tPatch 1: anywhere here",
+            "571.796000\t571.796000\tPatch 1: 37.202 s, from 00:09:30.773 of the reference",
         ]
+
+    def test_the_pauses_are_there_too(self):
+        reference, dub = label_files(_result(_PAUSE, _SCENE))
+        assert reference.splitlines()[0] == (
+            "60.000000\t62.000000\tSilence 1: 2.000 s, goes at 00:01:01.000 of the original dub"
+        )
+        assert dub.splitlines()[1] == "61.000000\t61.000000\tSilence 1: 2.000 s"
+        assert "Patch 2" in reference
+
+    def test_what_to_cut_is_a_stretch_of_the_dub(self):
+        cut = dict(_PAUSE, jump_ms=-2000.0, action="cut")
+        reference, dub = label_files(_result(cut))
+        assert reference == (
+            "60.000000\t60.000000\tCut 1: cut 2.000 s here, 00:01:01.000 of the original dub\n"
+        )
+        assert dub.splitlines()[1] == "61.000000\t63.000000\tCut 1: cut 2.000 s"
+
+    def test_the_cut_is_as_long_as_it_is_in_the_file_of_another_speed(self):
+        result = _result(dict(_PAUSE, jump_ms=-2000.0, action="cut"))
+        result.verdict, result.drift = Verdict.DRIFT, {"ratio": 1.25}
+        assert "61.000000\t62.600000\tCut 1" in label_files(result)[1]
+
+    def test_what_goes_on_past_a_patch_replaces_the_dub(self):
+        scene = dict(_SCENE, beside=[(569.773, 570.773), (607.975, 609.475)])
+        reference, dub = label_files(_result(scene))
+        assert [line.split("\t")[:2] for line in reference.splitlines()[1:]] == [
+            ["569.773000", "570.773000"], ["607.975000", "609.475000"],
+        ]
+        assert "replace, do not insert" in reference
+        # The untouched dub has nothing inserted: both meet at the point.
+        assert [line.split("\t")[:2] for line in dub.splitlines()[2:]] == [
+            ["570.796000", "571.796000"], ["571.796000", "573.296000"],
+        ]
+
+    def test_a_jump_that_was_not_located_has_no_label(self):
+        assert label_files(_result({"jump_ms": 2000.0})) == ("", "")
 
     def test_next_to_the_dub_or_in_a_folder(self, tmp_path):
         dub = FileInfo(tmp_path / "episode.dub.eac3", "dubbed", tmp_path)

@@ -283,8 +283,14 @@ def _export_patches(result, dub_file_info: FileInfo, folder: str) -> None:
     write_patches(result, paths)
     print(f" What to take from the reference: {paths[0]}")
     print(f" Where it goes in the dub:        {paths[1]}")
-    say("In Audacity: File > Import > Labels, one with each audio. Those of the dub are for "
-        "the file as it is: work from the last one to the first.")
+    say("In Audacity: File > Import > Labels, one with each audio. With the start delay "
+        "applied, use only those of the reference, in order: each one goes at the same time "
+        "in the dub. Those of the dub are for the file as it is: work from the last one to "
+        "the first.")
+    beside = sum(1 for step in result.progressive["steps"] if step.get("beside"))
+    if beside:
+        say(f"{beside} patch{' cuts' if beside == 1 else 'es cut'} sound the dub lacks: the "
+            "labels with \"also\" say what else to copy over it.")
 
 
 async def delay_check():

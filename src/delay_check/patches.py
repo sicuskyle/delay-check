@@ -5,14 +5,23 @@ missing is a pause. When the reference has sound there (see
 localization.needs_patch) that stretch has to be taken from the reference,
 which is done by hand: these files say what to take and where to put it.
 
+The other jumps are in the files too (the pauses to fill with silence, and
+what the dub has and the reference does not): without them everything after
+would be off by as much.
+
 Two files, one per track, in the format Audacity imports as labels (start,
 end and text, separated by tabs, in seconds), so each one is opened with its
 own audio:
 
-- NAME_patches_reference.txt: the stretch to take for each patch.
+- NAME_patches_reference.txt: the stretch to take for each patch. With the start
+  delay applied and the jumps fixed in order, it goes at the same time in the dub.
 - NAME_patches_dub.txt: where each one goes, in the dub file as it is, before
   any edit; and, as a second label, the span that point can be anywhere in.
   Moving the point inside it moves the stretch to take by as much.
+
+A patch the reference goes on past with sound the dub lacks (see
+localization.sound_beside) has one more label for each side: that part is
+copied over the dub's, which only has background there, and moves nothing.
 """
 from pathlib import Path
 
@@ -84,19 +93,42 @@ def describe_versions(result: AnalysisResult) -> str | None:
 def label_files(result: AnalysisResult) -> tuple[str, str]:
     """The text of the two files: for the reference and for the dub."""
     reference, dub = [], []
-    for patch in list_patches(result):
-        name = f"Patch {patch['jump']}"
-        length = patch["to_sec"] - patch["from_sec"]
+    # On top of a frame-rate conversion the jumps' sizes are for the corrected
+    # dub; its labels are on the file as it is.
+    ratio = result.drift["ratio"] if result.verdict is Verdict.DRIFT else 1.0
+    steps = result.progressive["steps"] if result.progressive is not None else []
+    for number, step in enumerate(steps, start=1):
+        if "dub_sec" not in step:
+            continue
+        begin, at = step["ref_sec"], step["dub_sec"]
+        length = abs(step["jump_ms"]) / 1000
+        first, last = step["span_dub_sec"]
+        if step["jump_ms"] < 0:
+            name = f"Cut {number}"
+            reference.append((
+                begin, begin, f"{name}: cut {length:.3f} s here, {_ts(at)} of the original dub",
+            ))
+            dub.append((max(first, 0.0), last, f"{name}: may start anywhere here"))
+            dub.append((at, at + length / ratio, f"{name}: cut {length:.3f} s"))
+            continue
+        end = begin + length
+        name = f"{'Patch' if step.get('patch') else 'Silence'} {number}"
         reference.append((
-            patch["from_sec"], patch["to_sec"],
-            f"{name}: {length:.3f} s, goes at {_ts(patch['at_sec'])} of the dub",
+            begin, end, f"{name}: {length:.3f} s, goes at {_ts(at)} of the original dub",
         ))
-        first, last = patch["span_sec"]
         dub.append((max(first, 0.0), last, f"{name}: anywhere here"))
-        dub.append((
-            patch["at_sec"], patch["at_sec"],
-            f"{name}: {length:.3f} s, from {_ts(patch['from_sec'])} of the reference",
-        ))
+        source = f", from {_ts(begin)} of the reference" if step.get("patch") else ""
+        dub.append((at, at, f"{name}: {length:.3f} s{source}"))
+        for start, stop in step.get("beside", []):
+            # The dub goes on at the same point once the patch is over.
+            moved = begin if start < begin else end
+            reference.append((
+                start, stop, f"{name}: also copy this over the dub (replace, do not insert)",
+            ))
+            dub.append((
+                max(at + (start - moved) / ratio, 0.0), at + (stop - moved) / ratio,
+                f"{name}: also replace with the reference from {_ts(start)}",
+            ))
     return tuple(
         "".join(f"{start:.6f}\t{end:.6f}\t{text}\n" for start, end, text in labels)
         for labels in (reference, dub)

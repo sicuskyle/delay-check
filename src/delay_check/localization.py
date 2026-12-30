@@ -84,6 +84,41 @@ SILENCE_CONTRAST_DB = 15.0
 # 0.6 s or more in the 30 scenes of two films, the shortest 0.6 s long.
 PATCH_MIN_SOUND_SEC = 0.5
 
+# Any point of the span fits as well, but one in the middle of a word cuts it,
+# in the dub or at either end of what is taken from the reference. The point
+# goes to where the three are quietest (see quiet_point), at most QUIET_MOVE_SEC
+# away, when that is QUIET_MIN_GAIN_DB better; each second away counts as
+# QUIET_DB_PER_SEC. Levels are over the quiet of the QUIET_AROUND_SEC to each
+# side, in the band where they stand out most: an "s" only shows in the high one.
+# In the dub it has to be a pause and not the gap between two words. Each second
+# of sound only the reference has that is left out counts as QUIET_LOST_DB.
+QUIET_MOVE_SEC = 1.0
+QUIET_MIN_GAIN_DB = 12.0
+QUIET_DB_PER_SEC = 10.0
+QUIET_AROUND_SEC = 4.0
+QUIET_EDGE_SEC = 0.06
+QUIET_DUB_EDGE_SEC = 0.15
+QUIET_LOST_DB = 20.0
+QUIET_BANDS_HZ = ((150, 4000), (4000, 11000))
+
+# The scene the dub lacks can be longer than the jump: where the theatrical cut
+# had background, the extended one has its last line, and what is inserted cuts
+# it. Sound next to a patch is only in the reference when it is BESIDE_CONTRAST_DB
+# louder than the dub, once both are at the same level, runs across the edge
+# (or starts within BESIDE_GAP_SEC of it) and has BESIDE_MIN_SOUND_SEC. It ends
+# at the quietest place of the BESIDE_TAIL_SEC after it.
+BESIDE_LOOK_SEC = 8.0
+BESIDE_CONTRAST_DB = 8.0
+BESIDE_GAP_SEC = 0.3
+BESIDE_MIN_SOUND_SEC = 0.5
+BESIDE_TAIL_SEC = 0.6
+BESIDE_SMOOTH_FRAMES = 5
+# The dub has something of its own, a line maybe, where it is this much (dB) over
+# its quiet: that is never replaced, unless the reference is BESIDE_DROWNED_DB
+# louder.
+BESIDE_DUB_OWN_DB = 12.0
+BESIDE_DROWNED_DB = 16.0
+
 # Added to each side of a span (s), about one AC3 frame and a half: on a
 # real episode, where an editor placed a cut by its levels fell up to 24 ms
 # outside the span found by alignment.
@@ -420,6 +455,144 @@ def needs_patch(files: _Files, step: dict) -> bool:
 def _loud_frames(audio: np.ndarray, hop: int, floor_dbfs: float = SILENT_DBFS) -> np.ndarray:
     """Indices of the frames of audio at floor_dbfs or louder."""
     return np.flatnonzero(_levels(audio, hop) >= floor_dbfs)
+
+
+def _band_levels(audio: np.ndarray, sr: int, hop: int) -> np.ndarray:
+    """Level (dB) of each frame in each of QUIET_BANDS_HZ, as (bands, frames)."""
+    power = np.abs(librosa.stft(audio, n_fft=2 * hop, hop_length=hop)) ** 2
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2 * hop)
+    return np.stack([
+        10 * np.log10(power[(freqs >= low) & (freqs < high)].mean(axis=0) + 1e-9)
+        for low, high in QUIET_BANDS_HZ
+    ])
+
+
+def _over_quiet(audio: np.ndarray, sr: int, hop: int) -> np.ndarray:
+    """How far (dB) each frame is over the quiet of this audio, in the band
+    where it stands out most."""
+    levels = _band_levels(audio, sr, hop)
+    return np.maximum((levels - np.percentile(levels, 20, axis=1, keepdims=True)).max(axis=0), 0.0)
+
+
+def _only_in_ref(
+    ref: np.ndarray, dub: np.ndarray, sr: int, hop: int, louder_db: float | None = None,
+) -> np.ndarray:
+    """Whether each frame has sound that the reference has and the dub, with
+    nothing but background there, lacks (see BESIDE_CONTRAST_DB). louder_db
+    is how much louder the reference is as a whole; here, when not given."""
+    kernel = np.ones(BESIDE_SMOOTH_FRAMES) / BESIDE_SMOOTH_FRAMES
+    ref_db, dub_db = (np.convolve(_levels(audio, hop), kernel, "same") for audio in (ref, dub))
+    louder = ref_db - dub_db
+    louder -= max(float(np.median(louder)), 0.0) if louder_db is None else louder_db
+    own = np.convolve(_over_quiet(dub, sr, hop), kernel, "same") >= BESIDE_DUB_OWN_DB
+    own &= louder < BESIDE_DROWNED_DB
+    return (ref_db >= SILENT_DBFS) & (louder >= BESIDE_CONTRAST_DB) & ~own
+
+
+def quiet_point(files: _Files, step: dict) -> float:
+    """Where in its span (reference seconds) to put a located jump that
+    inserts something, so that no edge cuts a word: the dub is cut there,
+    and what is taken from the reference starts there and ends a jump later.
+    For a pause only the dub counts. The same point when no other is clearly
+    better, and on top of a frame-rate conversion."""
+    point, gap_sec = step["ref_sec"], step["jump_ms"] / 1000
+    first = max(step["span_ref_sec"][0], point - QUIET_MOVE_SEC)
+    last = min(step["span_ref_sec"][1], point + QUIET_MOVE_SEC)
+    if gap_sec <= 0 or files.ratio != 1.0 or first >= last:
+        return point
+    frame_sec = files.hop / files.sr
+    start, length = point - QUIET_AROUND_SEC, 2 * QUIET_AROUND_SEC
+
+    def edge(audio, sec):
+        around = 2 * int(round(sec / frame_sec)) + 1
+        over = np.pad(_over_quiet(audio, files.sr, files.hop), around // 2, mode="edge")
+        return np.lib.stride_tricks.sliding_window_view(over, around).max(axis=1)
+
+    # The untouched dub runs on across the point: the same audio is what is
+    # before the patch at one delay and what is after it at the other.
+    dub = files.dub_audio(start - step["before_delay_ms"] / 1000, length)
+    cost = edge(dub, QUIET_DUB_EDGE_SEC)
+    times = start + np.arange(len(cost)) * frame_sec
+    allowed = (times >= first) & (times <= last)
+    if not allowed.any():
+        return point
+    if step.get("patch"):
+        begin, end = files.ref_audio(start, length), files.ref_audio(start + gap_sec, length)
+        cost = cost + edge(begin, QUIET_EDGE_SEC) + edge(end, QUIET_EDGE_SEC)
+        before, after = (
+            _only_in_ref(ref, dub, files.sr, files.hop) & (np.abs(times - point) <= 2.0)
+            for ref in (begin, end)
+        )
+        lost = np.cumsum(before) - before + np.sum(after) - np.cumsum(after) + after
+        cost = cost + QUIET_LOST_DB * frame_sec * lost
+    here = cost[int(np.argmin(np.abs(times - point)))]
+    total = np.where(allowed, cost + QUIET_DB_PER_SEC * np.abs(times - point), np.inf)
+    best = int(np.argmin(total))
+    return float(times[best]) if total[best] <= here - QUIET_MIN_GAIN_DB else point
+
+
+def sound_beside(files: _Files, steps: list[dict], index: int) -> list[tuple[float, float]]:
+    """[(start_sec, end_sec)] of the reference, right before or after the
+    stretch a patch takes, where it goes on with sound the dub lacks (a line
+    the patch cuts). The dub has only background there, so that part is to
+    be replaced, not inserted. Up to the jumps on either side."""
+    step = steps[index]
+    begin, end = step["ref_sec"], step["ref_sec"] + max(step["jump_ms"], 0) / 1000
+    first, last = max(begin - BESIDE_LOOK_SEC, 0.0), min(end + BESIDE_LOOK_SEC, files.ref_sec)
+    if index > 0 and "ref_sec" in steps[index - 1]:
+        previous = steps[index - 1]
+        first = max(first, previous["ref_sec"] + max(previous["jump_ms"], 0) / 1000)
+    if index + 1 < len(steps) and "ref_sec" in steps[index + 1]:
+        last = min(last, steps[index + 1]["ref_sec"])
+
+    frame_sec = files.hop / files.sr
+    if files.ratio != 1.0:
+        return []
+
+    def read(start, stop, delay_ms):
+        if stop - start < BESIDE_MIN_SOUND_SEC:
+            return None
+        length = stop - start
+        return files.ref_audio(start, length), files.dub_audio(start - delay_ms / 1000, length)
+
+    sides = (
+        read(first, begin, step["before_delay_ms"]), read(end, last, step["after_delay_ms"]),
+    )
+    # From both sides: a line can fill what there is on one of them.
+    differences = [
+        _levels(ref, files.hop) - _levels(dub, files.hop) for ref, dub in filter(None, sides)
+    ]
+    if not differences:
+        return []
+    louder_db = max(float(np.median(np.concatenate(differences))), 0.0)
+
+    def away(side, backwards):
+        """How far (s) that sound goes on from the edge of the patch."""
+        if side is None:
+            return 0.0
+        alone = _only_in_ref(*side, files.sr, files.hop, louder_db)
+        ref_db = _levels(side[0], files.hop)
+        if backwards:
+            alone, ref_db = alone[::-1], ref_db[::-1]
+        frames = np.flatnonzero(alone)
+        if len(frames) == 0 or frames[0] * frame_sec > BESIDE_GAP_SEC:
+            return 0.0
+        breaks = np.flatnonzero(np.diff(frames) * frame_sec > BESIDE_GAP_SEC)
+        run = frames[:breaks[0] + 1] if len(breaks) else frames
+        if len(run) * frame_sec < BESIDE_MIN_SOUND_SEC:
+            return 0.0
+        reach = int(run[-1]) + 1
+        tail = ref_db[reach:reach + int(BESIDE_TAIL_SEC / frame_sec)]
+        return (reach + (int(np.argmin(tail)) if len(tail) else 0)) * frame_sec
+
+    found = []
+    length = away(sides[0], backwards=True)
+    if length:
+        found.append((max(begin - length, first), begin))
+    length = away(sides[1], backwards=False)
+    if length:
+        found.append((end, min(end + length, last)))
+    return found
 
 
 def _last_run(flags: np.ndarray, begin: int, end: int) -> tuple[int, int] | None:

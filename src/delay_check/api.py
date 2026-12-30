@@ -16,8 +16,9 @@ from delay_check.drift import (
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import (
     PROBE_SEC, SCENE_JUMP_MS, _common_span, _Files, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
-    sweep_between_jumps, sweep_content, uncovered_sound, unsure_stretch,
+    leftover_sound, locate_steps, needs_patch, quiet_point, recheck_windows,
+    silent_dub_sound, sound_beside, sweep_between_jumps, sweep_content,
+    uncovered_sound, unsure_stretch,
 )
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
@@ -663,6 +664,15 @@ async def run(
                 unsure = await unsure_stretch(files, steps, i, should_stop)
                 if unsure is not None:
                     step["unsure_ref_sec"] = unsure
+            if any(step["patch"] for step in steps):
+                # What is done by hand, scene by scene, is put where it cuts
+                # no word; delay-sync looks for the quiet by itself.
+                for step in steps:
+                    moved = quiet_point(files, step) - step["ref_sec"]
+                    step["ref_sec"] += moved
+                    step["dub_sec"] += moved
+                for i, step in enumerate(steps):
+                    step["beside"] = sound_beside(files, steps, i) if step["patch"] else []
         except AudioProcessingError as e:
             # The verdict stands without the exact points; the steps keep
             # their window brackets.

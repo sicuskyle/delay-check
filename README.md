@@ -231,10 +231,16 @@ TWO DIFFERENT VERSIONS
 
 `--patches` writes two label files (File > Import > Labels in Audacity), one for each audio:
 
-- `dubbed_patches_reference.txt`: the stretch to take from the reference for each patch;
+- `dubbed_patches_reference.txt`: the stretch to take from the reference for each patch. With the start delay applied, this is the only one you need: working in order, each stretch goes at the same time in the dub;
 - `dubbed_patches_dub.txt`: where each one goes in the untouched dub, and the span that point can be anywhere in. Moving the point inside it moves the stretch to take by as much.
 
-Every time of the dub is in the file as it is, so put them in from the last one to the first, and apply the start delay at the end. Two theatrical cuts patched like that, with 17 and 13 scenes, came out as a constant delay of 1 and 0 ms with nothing that differs.
+The labels carry the number of their jump. The jumps that are not scenes are there too, as `Silence` (insert that much) and `Cut` (remove it from the dub): without them everything after would be off.
+
+Each point is put in a pause when there is one within 1 s, so that it does not cut a word of the dub or of the stretch to take.
+
+A scene can be longer than its jump, when the dub has only background under its first or last line. The patch then cuts that line, and one more label (`also copy this over the dub`) gives the rest: copy that stretch over the same one in the dub, **replacing** it, not inserting. It is found by level, so listen to it.
+
+The times of `dubbed_patches_dub.txt` are in the file as it is: to work with those instead, go from the last one to the first and apply the start delay at the end. Two theatrical cuts patched like that, with 17 and 13 scenes, came out as a constant delay of 1 and 0 ms with nothing that differs.
 
 The [plan](#plan-for-delay-sync) of such a dub can only put silence there, so delay-sync does not apply it: it lists the scenes and writes nothing. Its `--template` writes the file with that silence, to put the scenes in after: everything is then in the reference's time, so each one goes at the same time it has in the reference. What only the dub has is cut, and what it lacks before its first moment or after its last gets [its own note](#intros-and-endings).
 

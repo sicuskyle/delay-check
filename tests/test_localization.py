@@ -7,8 +7,8 @@ import soundfile as sf
 from delay_check import localization
 from delay_check.localization import (
     _Files, _join_split_jumps, _read, _with_silence, background_span, edge_matches,
-    jumps_out_of_order, leftover_sound, locate_step, locate_steps, needs_patch,
-    recheck_windows, silent_dub_sound, split_silent_dub, split_step,
+    jumps_out_of_order, leftover_sound, locate_step, locate_steps, needs_patch, quiet_point,
+    recheck_windows, silent_dub_sound, sound_beside, split_silent_dub, split_step,
     sweep_between_jumps, sweep_content, switch_scores, switch_span,
     uncovered_sound, uninformative_span, unsure_stretch,
 )
@@ -1374,3 +1374,102 @@ class TestBackgroundSpan:
         pair = self._pair(self._noise())
         assert self._span(self._files(*pair), 19.0, 20.5) == (19.0, 20.5)
         assert self._span(self._files(*pair, ratio=1.04)) == (10.0, 40.0)
+
+
+class TestSoundBeside:
+    """The dub lacks 3 s of the reference from 20 s on. The reference has a
+    line there, over a background both share."""
+
+    SR = 44100
+
+    def _files(self, line, dub_line=None, level=0.0003, dub_gain=1.0):
+        """line: (start, end) of the line in the reference; dub_line, of
+        another one in the dub, both in reference seconds."""
+        rng = np.random.default_rng(0)
+        ref = level * rng.standard_normal(40 * self.SR)
+        dub = ref.copy()
+        for audio, stretch, gain in ((ref, line, 1.0), (dub, dub_line, dub_gain)):
+            if stretch:
+                begin, end = (int(sec * self.SR) for sec in stretch)
+                audio[begin:end] += 0.05 * gain * rng.standard_normal(end - begin)
+
+        def ref_audio(start, duration):
+            return ref[int(round(start * self.SR)):][:int(round(duration * self.SR))]
+
+        def dub_audio(start, duration):
+            # As the file is: 3 s less from the jump on.
+            cut = np.concatenate((dub[:20 * self.SR], dub[23 * self.SR:]))
+            return cut[int(round(start * self.SR)):][:int(round(duration * self.SR))]
+
+        return SimpleNamespace(
+            sr=self.SR, hop=512, ratio=1.0, ref_sec=40.0,
+            ref_audio=ref_audio, dub_audio=dub_audio,
+        )
+
+    def _found(self, files, *others):
+        step = {
+            "ref_sec": 20.0, "jump_ms": 3000.0, "before_delay_ms": 0.0, "after_delay_ms": 3000.0,
+        }
+        return sound_beside(files, [step, *others], 0)
+
+    def test_a_line_that_goes_on_after_the_patch(self):
+        [(start, end)] = self._found(self._files((21.0, 24.2)))
+        assert start == 23.0 and 24.1 <= end <= 24.9
+
+    def test_a_line_that_starts_before_it(self):
+        [(start, end)] = self._found(self._files((18.8, 22.0)))
+        assert end == 20.0 and 18.1 <= start <= 18.9
+
+    def test_nothing_when_the_patch_has_the_whole_line(self):
+        assert self._found(self._files((20.5, 22.5))) == []
+
+    def test_nothing_when_the_dub_speaks_there_too(self):
+        assert self._found(self._files((21.0, 24.2), (23.0, 24.2))) == []
+
+    def test_a_softer_line_of_the_dub_is_not_replaced(self):
+        # 12 dB under the one in the reference, but a line all the same.
+        files = self._files((21.0, 24.2), (23.0, 24.2), dub_gain=0.25)
+        assert self._found(files) == []
+
+    def test_nothing_for_a_line_apart_from_the_patch(self):
+        assert self._found(self._files((24.0, 26.0))) == []
+
+    def test_not_past_the_next_jump(self):
+        following = {"ref_sec": 24.0, "jump_ms": 1000.0}
+        [(start, end)] = self._found(self._files((21.0, 26.0)), following)
+        assert start == 23.0 and end <= 24.0
+
+
+class TestQuietPoint:
+    """The same pair: where to put the patch so that no edge cuts a line."""
+
+    _files = TestSoundBeside._files
+    SR = TestSoundBeside.SR
+
+    def _point(self, files, span=(18.0, 22.0), **step):
+        return quiet_point(files, {
+            "ref_sec": 20.0, "jump_ms": 3000.0, "before_delay_ms": 0.0, "patch": True,
+            "span_ref_sec": span, **step,
+        })
+
+    def test_moves_past_the_end_of_a_line_it_cuts(self):
+        assert 20.2 <= self._point(self._files((21.2, 23.2))) <= 20.5
+
+    def test_stays_when_nothing_is_cut(self):
+        assert self._point(self._files((21.0, 22.5))) == 20.0
+
+    def test_never_out_of_the_span(self):
+        assert self._point(self._files((21.2, 23.2)), span=(19.9, 20.1)) == 20.0
+
+    def test_not_further_than_the_limit(self):
+        assert abs(self._point(self._files((17.0, 26.0))) - 20.0) <= 1.0
+
+    def test_a_line_of_the_dub_is_not_split(self):
+        point = self._point(self._files(None, (19.0, 20.0)), ref_sec=19.7)
+        assert point > 20.1
+
+    def test_for_a_pause_only_the_dub_counts(self):
+        assert self._point(self._files((21.2, 23.2)), patch=False) == 20.0
+
+    def test_a_cut_stays(self):
+        assert self._point(self._files((21.2, 23.2)), jump_ms=-3000.0) == 20.0
