@@ -269,7 +269,8 @@ def _jump_row(number: int, step: dict, ref_width: int) -> str:
 # What each kind of fix in the table means, in the order they are explained.
 _FIXES = {
     "silence": "Silence: insert that much; the dub lacks a pause.",
-    "scene": "Scene: insert that stretch of the reference; silence would leave it mute. "
+    "scene": "Scene: insert that stretch of the reference, at the time it starts; silence "
+             "would leave it mute. If you move the point, move the stretch as much. "
              "--patches writes the list as labels for Audacity.",
     "cut": "Cut: remove that much from the dub; the reference does not have it.",
 }
@@ -285,7 +286,7 @@ def print_jumps(steps: list[dict]) -> None:
     if located:
         header = (
             f"{'#':>2} {'Fix':<7} {'Amount':>10}  {'In the reference':<{ref_width}}  "
-            f"{'In the dub':<12}  {'Can move (s)':>13}"
+            f"{'Original dub':<12}  {'Can move (s)':>13}"
         )
         echo(f"\n{header}\n{'-' * len(header)}")
     fixes = set()
@@ -302,8 +303,9 @@ def print_jumps(steps: list[dict]) -> None:
     for fix, meaning in _FIXES.items():
         if fix in fixes:
             say(meaning)
-    say("In the dub: its place in the file as it is, before any fix. Can move: how much "
-        "earlier or later it can go; any place in between fits.")
+    say("Original dub: its place in the file before any fix, the delay included; not the "
+        "place to use once that is applied. Can move: how much earlier or later the point "
+        "can go; any place in between fits.")
 
 
 def print_progressive_delay(progressive: dict, versions: str | None = None) -> None:
@@ -320,5 +322,6 @@ def print_progressive_delay(progressive: dict, versions: str | None = None) -> N
             "delay nor tempo change corrects it.")
     if "start_delay_ms" in progressive:
         echo()
-        say(f"First, {describe_start(progressive)}. Then, in order:")
+        say(f"First, {describe_start(progressive)}. Then fix each jump, in order, at its "
+            "time in the reference:")
     print_jumps(progressive["steps"])

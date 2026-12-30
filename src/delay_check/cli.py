@@ -68,7 +68,8 @@ def _report_drift(result) -> None:
     print_timebase_drift(drift)
     if result.progressive is not None:
         # Edits on top of the speed difference.
-        say("3. Then fix each jump, in order (sizes are for the corrected dub):")
+        say("3. Then fix each jump, in order, at its time in the reference (sizes are for "
+            "the corrected dub):")
         print_jumps(result.progressive["steps"])
     logging.info(
         "Timebase drift: %.3f%% (%s ppm) dub %s, slope %.3f ms/s",

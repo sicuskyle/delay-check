@@ -177,9 +177,10 @@ THE DELAY JUMPS
  It jumps at 2 points, +4006 ms in all: no fixed delay nor tempo change corrects
  it.
 
- First, apply a delay of 1685 ms to the whole dub. Then, in order:
+ First, apply a delay of 1685 ms to the whole dub. Then fix each jump, in
+ order, at its time in the reference:
 
- # Fix         Amount  In the reference  In the dub     Can move (s)
+ # Fix         Amount  In the reference  Original dub   Can move (s)
 --------------------------------------------------------------------
  1 silence    2006 ms  00:08:35.154      00:08:33.470   -0.20  +0.91
  2 silence    2000 ms  00:17:46.335      00:17:42.645   -0.26  +0.20
@@ -187,8 +188,8 @@ THE DELAY JUMPS
 
 - The delay of the whole dub is applied first, like a constant one.
 - **Fix**: `silence` where the dub lacks a pause, [`scene`](#scenes-only-the-reference-has) where it lacks a scene, `cut` where the dub has extra content.
-- **In the reference**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands.
-- **In the dub**: where it is in the untouched dub. If you edit that file, work from the last jump to the first.
+- **In the reference**: once the start delay and the jumps before it are fixed, the dub runs in step with the reference up to that point, so that is where it lands, and the time to use when you fix them in order.
+- **Original dub**: where it is in the untouched dub, before the start delay too. Once that delay is applied this is no longer the place. To edit the untouched file instead, work from the last jump to the first and apply the start delay at the end.
 - **Can move**: how much earlier or later the point can be. Inside a pause there is nothing to align, so any place in that span fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
 
 When what moves the delay is scenes and not only pauses, the title says **Two different versions** (an extended cut against a theatrical one) and how much each one lacks.
@@ -211,7 +212,7 @@ Two cuts of a film can have more changes than the tool can tell apart. When the 
 
 ### Scenes only the reference has
 
-Where the dub lacks a pause, silence is what goes there. Where it lacks a scene, silence would leave it mute: that part has to be taken from the reference. It counts as a scene when the reference has at least 0.5 s of sound (above -55 dBFS) in what is missing. The jump then gives that stretch instead of silence:
+Where the dub lacks a pause, silence is what goes there. Where it lacks a scene, silence would leave it mute: that part has to be taken from the reference. It counts as a scene when the reference has at least 0.5 s of sound (above -55 dBFS) in what is missing. The jump then gives that stretch instead of silence. Insert it in the dub at the time it starts in the reference; if you move the point, move the stretch by as much:
 
 ```
 TWO DIFFERENT VERSIONS
@@ -219,9 +220,10 @@ TWO DIFFERENT VERSIONS
  The dub lacks 17 scenes the reference has (00:05:08.118 in all). The delay
  jumps at 17 points: no fixed delay corrects it.
 
- First, apply a delay of -1023 ms to the whole dub. Then, in order:
+ First, apply a delay of -1023 ms to the whole dub. Then fix each jump, in
+ order, at its time in the reference:
 
- # Fix         Amount  In the reference             In the dub     Can move (s)
+ # Fix         Amount  In the reference             Original dub   Can move (s)
 -------------------------------------------------------------------------------
  1 scene     37202 ms  00:09:30.773 - 00:10:07.975  00:09:31.796   -0.33  +0.73
  2 scene     23981 ms  00:11:01.216 - 00:11:25.197  00:10:25.037   -0.44  +0.15

@@ -265,6 +265,15 @@ class TestPrintProgressiveDelay:
         assert "First, apply a delay of 1685 ms to the whole dub." in out
         assert out.index("First,") < out.index(" 1 silence")
 
+    def test_says_which_times_hold_once_the_delay_is_applied(self, capsys):
+        progressive = {
+            "start_delay_ms": -233.0, "total_jump_ms": 2000.0, "steps": [self._located()],
+        }
+        print_progressive_delay(progressive)
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Then fix each jump, in order, at its time in the reference:" in out
+        assert "Original dub: its place in the file before any fix, the delay included" in out
+
     def test_located_positive_jump_says_where_to_insert(self, capsys):
         # Reference time first: where it lands once the fixes before it are
         # applied; then where it is in the untouched dub.
