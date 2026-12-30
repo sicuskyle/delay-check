@@ -1,7 +1,10 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
-from delay_check.drift import describe_change, describe_start, describe_step, describe_unsure
+from delay_check.drift import (
+    describe_change, describe_pitch, describe_speed_fix, describe_start, describe_step,
+    describe_unsure,
+)
 from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import describe_patches, describe_versions
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
@@ -41,11 +44,12 @@ def _drift_lines(drift: dict) -> list[str]:
     ]
     if drift.get("conversion"):
         lines.append(f"Matches a frame-rate conversion: {drift['conversion']}.")
-    lines += [
-        f"Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second.",
-        "Apply a tempo correction, not a fixed offset. Suggested: "
-        f'ffmpeg -i dubbed -af "atempo={drift["atempo"]:.6f}" output',
-    ]
+    what, command = describe_speed_fix(drift)
+    lines.append(f"Delay slope: {drift['slope_ms_per_s']:+.3f} ms per second.")
+    pitch = describe_pitch(drift)
+    if pitch is not None:
+        lines.append(pitch)
+    lines.append(f"Correct {what}, not a fixed offset. Suggested: {command}")
     if "delay_after_tempo_ms" in drift:
         lines.append(f"Then apply a delay of {drift['delay_after_tempo_ms']} ms.")
     return lines

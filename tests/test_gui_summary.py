@@ -63,6 +63,15 @@ class TestDescribe:
         assert "4.270% slower" in summary.checks[1].value
         assert "atempo=1.044650" in _text(summary)
 
+    def test_a_pitch_that_moved_with_the_speed_is_corrected_too(self):
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.DRIFT, drift=dict(_DRIFT, pitch="moved"),
+        ))
+
+        assert "sounds that much lower" in _text(summary)
+        assert "asetrate=50143," in _text(summary)
+        assert "atempo" not in _text(summary)
+
     def test_no_median_with_progressive(self):
         summary = describe(AnalysisResult(
             segments=_SEGMENTS, verdict=Verdict.PROGRESSIVE, progressive=_PROGRESSIVE

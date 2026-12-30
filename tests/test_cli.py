@@ -106,6 +106,24 @@ class TestDelayCheckOutcomes:
         assert "Then apply a delay of -40 ms" in out
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("pitch, expected, missing", [
+        ("moved", ["the pitch moved with the speed", "Correct the speed and the pitch",
+                   "asetrate=50143,"], "atempo"),
+        ("kept", ["Its pitch is right", "Correct the speed: ", "atempo=1.044650"], "asetrate"),
+        ("unknown", ["too little sound to tell", "atempo=1.044650", "asetrate=50143,"], "is right"),
+    ])
+    async def test_drift_corrects_the_pitch_only_when_it_moved(
+        self, monkeypatch, capsys, pitch, expected, missing
+    ):
+        _patch_pipeline(monkeypatch, Verdict.DRIFT, drift=dict(_DRIFT, pitch=pitch))
+
+        await cli.delay_check()
+
+        out = _printed(capsys)
+        assert all(text in out for text in expected)
+        assert missing not in out
+
+    @pytest.mark.asyncio
     async def test_progressive_returns_none(self, monkeypatch, capsys):
         _patch_pipeline(
             monkeypatch, Verdict.PROGRESSIVE, median_delay_ms=1000, progressive=_PROGRESSIVE

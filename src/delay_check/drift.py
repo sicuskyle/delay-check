@@ -1,4 +1,5 @@
-from delay_check.commons import echo, heading, say
+from delay_check.commons import LINE_WIDTH, echo, heading, say
+from delay_check.pitch import MOVED, UNKNOWN
 from delay_check.utils import ms_to_timestamp
 
 
@@ -181,6 +182,54 @@ def detect_progressive_delay(
     }
 
 
+# The rate the dub is brought to before its speed and pitch are corrected
+# together: asetrate sets a rate, so what it does depends on the one before.
+# It only takes whole numbers; for the known conversions the rounding is 3 ms
+# per hour at most.
+_FIX_RATE = 48000
+
+
+def _tempo_filter(drift: dict) -> str:
+    """Corrects the speed and leaves the pitch alone."""
+    return f"atempo={drift['atempo']:.6f}"
+
+
+def _tempo_and_pitch_filter(drift: dict) -> str:
+    """Corrects both at once, as playing the dub slower or faster does."""
+    return (
+        f"aresample={_FIX_RATE},asetrate={round(_FIX_RATE * drift['atempo'])},"
+        f"aresample={_FIX_RATE}"
+    )
+
+
+def describe_speed_fix(drift: dict) -> tuple[str, str]:
+    """(what to correct, the ffmpeg command that does it) for a dub that
+    plays at another speed; see pitch.py."""
+    if drift.get("pitch") == MOVED:
+        what, audio_filter = "the speed and the pitch", _tempo_and_pitch_filter(drift)
+    else:
+        what, audio_filter = "the speed", _tempo_filter(drift)
+    return what, f'ffmpeg -i dubbed -af "{audio_filter}" output'
+
+
+def describe_pitch(drift: dict) -> str | None:
+    """A sentence about the dub's pitch, or None when the speed difference is
+    too small to hear it."""
+    pitch = drift.get("pitch")
+    if pitch is None:
+        return None
+    sounds = "higher" if drift["direction"] == "FASTER" else "lower"
+    if pitch == MOVED:
+        return f"It also sounds that much {sounds}: the pitch moved with the speed."
+    if pitch == UNKNOWN:
+        return (
+            "The files share too little sound to tell whether the pitch moved too. If the "
+            f"voices still sound {sounds} than they should once the speed is corrected, do it "
+            f"again from the original dub with this filter: {_tempo_and_pitch_filter(drift)}"
+        )
+    return "Its pitch is right: only the speed changed."
+
+
 def print_timebase_drift(drift: dict) -> None:
     heading("The dub plays at another speed")
     conversion = f": {drift['conversion']}" if drift.get("conversion") else ""
@@ -189,7 +238,15 @@ def print_timebase_drift(drift: dict) -> None:
         f"the reference{conversion}. The delay moves {drift['slope_ms_per_s']:+.3f} ms per "
         "second, so no single one corrects it."
     )
-    echo(f"\n 1. Correct the speed: ffmpeg -i dubbed -af \"atempo={drift['atempo']:.6f}\" output")
+    pitch = describe_pitch(drift)
+    if pitch is not None:
+        echo()
+        say(pitch)
+    what, command = describe_speed_fix(drift)
+    line = f" 1. Correct {what}: {command}"
+    if len(line) > LINE_WIDTH:
+        line = f" 1. Correct {what}:\n   {command}"
+    echo(f"\n{line}")
     if "delay_after_tempo_ms" in drift:
         echo(f" 2. Then apply a delay of {drift['delay_after_tempo_ms']} ms")
 

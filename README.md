@@ -10,7 +10,7 @@ Give it a reference track and a dubbed track (audio files, or videos with severa
 ## Features
 
 - **One verdict, with what to do**: constant delay, timebase drift, progressive (stepped) delay, not constant, or unrelated content
-- **Frame-rate conversions**: recognizes 23.976/24/25 fps conversions, names them and gives the exact `atempo` plus the delay left after it
+- **Frame-rate conversions**: recognizes 23.976/24/25 fps conversions, names them, tells whether the pitch changed too, and gives the exact FFmpeg filter plus the delay left after it
 - **Whole-file check**: measures the delay across the file (at least 8 windows, at most 5 minutes apart), so a delay that changes partway is not missed
 - **Large offsets**: finds recaps, logos or removed intros that move everything after them by up to ~4 minutes
 - **Jump points**: for a stepped delay, gives the start delay and, for each jump, how much to insert or cut and where, to the frame when there is shared sound around it
@@ -109,7 +109,7 @@ python -m delay_check.gui
 
 Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the bar follows the windows, and the status line names each step that has no windows (the frame-rate check before them; locating the jumps and checking the content after them). The same button cancels it; closing the window cancels it too.
 
-The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
+The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and the filter that corrects it for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
 
 For [two versions of a film](#two-different-versions) the analysis stops at the verdict, and **Analyze versions** gives a guide to each change.
 
@@ -145,7 +145,7 @@ Delays are **reference time minus dub time**: a positive delay means the dub has
 | Verdict | What it means | What to do |
 |---|---|---|
 | `constant` | One delay holds for the whole file | Apply that delay |
-| `drift` | The dub plays at a different speed | Apply the suggested `atempo`, then the delay left after it, then any jumps listed |
+| `drift` | The dub plays at a different speed | Apply the suggested FFmpeg filter, then the delay left after it, then any jumps listed |
 | `progressive` | The delay jumps at specific points | Apply the start delay, then at each point given insert into the dub (positive jump) or cut from it (negative jump) |
 | `not_constant` | A delay exists, but part of the file leaves it | Review the listed windows by hand |
 | `unrelated` | No delay could be established | The files are not the same content, or are very different cuts |
@@ -162,14 +162,18 @@ THE DUB PLAYS AT ANOTHER SPEED
  The dub is 4.271% (42709 ppm) FASTER than the reference: 23.976 -> 25 fps. The
  delay moves +40.960 ms per second, so no single one corrects it.
 
- 1. Correct the speed: ffmpeg -i dubbed -af "atempo=0.959040" output
+ It also sounds that much higher: the pitch moved with the speed.
+
+ 1. Correct the speed and the pitch:
+   ffmpeg -i dubbed -af "aresample=48000,asetrate=46034,aresample=48000" output
  2. Then apply a delay of -19 ms
 ```
 
 - **Faster or slower**: a delay that grows over time means the dubbed content comes earlier and earlier, so the dub is **faster**; one that falls means it is **slower**.
 - **Units**: `%` of speed difference and `ppm` (parts per million; 1% = 10,000 ppm).
 - **Conversion**: named when the speed is within 0.03% of 23.976 -> 25, 25 -> 23.976, 24 -> 25, 25 -> 24, 23.976 -> 24 or 24 -> 23.976 fps.
-- **Fix**: a single delay cannot correct this. Slow down or speed up the dub with the suggested `atempo`, then apply the delay given after it.
+- **Fix**: a single delay cannot correct this. Slow down or speed up the dub with the suggested filter, then apply the delay given after it.
+- **Pitch**: a file that was just played faster also sounds higher, and slowing it down with `atempo` would leave it that way. So the notes of the music and effects both files share are compared: when the pitch moved with the speed, the filter is `asetrate`, which brings both back; when it did not, `atempo`, which leaves the pitch alone. If the files share too little sound to tell, it says so and gives both. Not checked at 0.1% (23.976 <-> 24), where nobody hears it.
 - **Edits on top of the conversion**: when the dub was also edited, a third step lists the jumps, in the same table as for a [progressive delay](#progressive-delay). Their sizes are for the corrected dub; where each one is in the dub is in the untouched file.
 
 ### Progressive delay

@@ -20,6 +20,7 @@ from delay_check.localization import (
     silent_dub_sound, sound_beside, sweep_between_jumps, sweep_content,
     uncovered_sound, unsure_stretch,
 )
+from delay_check.pitch import MIN_SPEED_DIFFERENCE, pitch_change
 from delay_check.speed import detect_speed_ratio
 from delay_check.utils import (
     AudioProcessingError, discard_samples, get_sample_pair, sample_length_sec,
@@ -82,6 +83,8 @@ class AnalysisResult:
     median_delay_ms: int | None = None
     # Delays of the windows that measured something real (see mark_reliable).
     correlated_delays: list[int] = field(default_factory=list)
+    # With a speed difference that can be heard, "pitch" tells whether the pitch
+    # moved with it (see pitch.pitch_change).
     drift: dict | None = None
     # A located jump also says whether it is a scene only the reference has
     # ("patch"; see localization.needs_patch and patches.py), and the stretch
@@ -585,6 +588,18 @@ async def _check_differing(ref_sample, dub_sample, result: AnalysisResult, shoul
     ]
 
 
+async def _check_pitch(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
+    """Adds "pitch" to result.drift: which filter corrects the speed depends
+    on whether the pitch moved with it."""
+    if result.verdict is not Verdict.DRIFT:
+        return
+    ratio = result.drift["ratio"]
+    if abs(ratio - 1) >= MIN_SPEED_DIFFERENCE:
+        result.drift["pitch"] = await pitch_change(
+            ref_sample, dub_sample, result.segments, ratio, should_stop
+        )
+
+
 async def _check_jumps(ref_sample, dub_sample, result: AnalysisResult, should_stop=None):
     """Whether the jumps of a progressive delay explain the whole file:
     fills result.differing and result.jumps_doubt.
@@ -724,6 +739,7 @@ async def run(
     if result.verdict not in (Verdict.UNRELATED, Verdict.DRIFT):
         _stage(on_stage, STAGE_CONTENT)
     try:
+        await _check_pitch(ref_sample, dub_sample, result, should_stop)
         await _check_edge_probes(ref_sample, dub_sample, result)
         await _check_differing(ref_sample, dub_sample, result, should_stop)
         await _check_jumps(ref_sample, dub_sample, result, should_stop)

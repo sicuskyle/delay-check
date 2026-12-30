@@ -32,6 +32,7 @@ delay-check/
 │       ├── utils.py         # Audio-specific utilities
 │       ├── localization.py  # Locating jumps, edge probes, content sweep
 │       ├── patches.py       # Scenes to take from the reference, as Audacity labels
+│       ├── pitch.py         # Whether the pitch moved with the speed
 │       ├── plan.py          # The plan file delay-sync applies
 │       ├── progress.py      # The CLI's progress line
 │       ├── windowing.py     # Window analysis, tracking and wide search
@@ -79,6 +80,7 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 | `steps_ms`, `step_tolerance_ms` | The size of each jump |
 | `step_positions_dub_sec` | Where each jump is in the dub; must fall inside the reported span |
 | `drift_percent`, `conversion` | The speed difference and the frame-rate conversion named |
+| `pitch` | Whether the pitch moved with the speed (`moved`, `kept` or `unknown`) |
 | `unmatched_edges` | Which edges are reported as not matching (`["start"]`, `["end"]`, ...) |
 | `differing` | How many stretches the content sweep reports |
 | `patches` | How many jumps are scenes only the reference has |

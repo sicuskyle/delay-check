@@ -113,6 +113,13 @@ def run_case(case: dict) -> tuple[str, str]:
     if expected_conversion is not None and result.drift["conversion"] != expected_conversion:
         return "FAIL", f"expected {expected_conversion}, got {result.drift['conversion']}"
 
+    pitch = (result.drift or {}).get("pitch")
+    if pitch is not None:
+        found += f", pitch {pitch}"
+    expected_pitch = case.get("pitch")
+    if expected_pitch is not None and pitch != expected_pitch:
+        return "FAIL", f"expected the pitch {expected_pitch}, got {found}"
+
     # Shown even when not checked, so a warning nobody expected stands out.
     edges = [edge["edge"] for edge in result.unmatched_edges]
     if edges:
