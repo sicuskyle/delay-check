@@ -442,6 +442,10 @@ The `config.json` file inside the package holds every parameter. The defaults ar
 - **`correlation.min_overlap_fraction`**: Minimum overlap as a fraction of the shorter window (0.15 by default)
 - **`correlation.row_std_floor_ratio`**: Relative floor used to discard silent/degenerate MFCC rows (0.01 by default)
 
+## Contributing
+
+Reports of a wrong result are welcome, and so is code: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

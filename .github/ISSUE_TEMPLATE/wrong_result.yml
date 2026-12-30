@@ -1,0 +1,41 @@
+name: Wrong result
+description: The verdict, the delay or a jump is not right
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not attach or link the audio or video of films and series: the output and the times are enough to start.
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: All of what `delay-check reference dubbed --details` prints. You can change the file names.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the right answer is
+      description: And how you know (by ear, on a spectrogram, the delay you ended up applying), with the times where it goes wrong.
+    validations:
+      required: true
+  - type: dropdown
+    id: pair
+    attributes:
+      label: What the two files are
+      options:
+        - The same version, in two languages
+        - The same version, in the same language
+        - Two versions (extended, theatrical, Director's Cut)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      description: What `delay-check --version` prints, and your operating system.
+    validations:
+      required: true

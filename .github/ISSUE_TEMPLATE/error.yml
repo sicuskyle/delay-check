@@ -1,0 +1,30 @@
+name: Error or crash
+description: It stops with an error, does not start or never ends
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, or what you did in the GUI, and the whole error.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of `delay_check.log`, in the folder you ran it from. Remove any file name you do not want to share.
+      render: text
+  - type: input
+    id: formats
+    attributes:
+      label: Format of the files
+      placeholder: DTS 5.1 and E-AC-3 2.0
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: What `delay-check --version` and `python --version` print, and your operating system.
+    validations:
+      required: true
