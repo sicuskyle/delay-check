@@ -1468,6 +1468,41 @@ class TestQuietPoint:
         point = self._point(self._files(None, (19.0, 20.0)), ref_sec=19.7)
         assert point > 20.1
 
+    def _with_rumble(self, files, word):
+        """The same with a low rumble in both, 26 dB over the background, and
+        a word only the reference has, too soft to change its whole level."""
+        t = np.arange(40 * self.SR) / self.SR
+        rumble = 0.2 * np.sin(2 * np.pi * 60 * t)
+        begin, end = (int(sec * self.SR) for sec in word)
+        spoken = np.zeros(len(t))
+        spoken[begin:end] = 0.01 * np.sin(2 * np.pi * 1000 * t[begin:end])
+
+        def read(audio, extra):
+            def reader(start, duration):
+                first = int(round(start * self.SR))
+                part = audio(start, duration)
+                return part + extra[first:first + len(part)]
+            return reader
+
+        return SimpleNamespace(**{
+            **vars(files), "ref_audio": read(files.ref_audio, rumble + spoken),
+            "dub_audio": read(files.dub_audio, rumble),
+        })
+
+    def test_a_word_under_a_rumble_is_not_left_out(self):
+        # As loud as a whole with it as without, so its level says nothing.
+        files = self._with_rumble(self._files(None), (19.5, 19.95))
+        assert 19.0 <= self._point(files) <= 19.5
+
+    def test_the_word_stays_out_when_the_span_does_not_reach_it(self):
+        files = self._with_rumble(self._files(None), (19.5, 19.95))
+        assert self._point(files, span=(19.9, 20.1)) >= 19.9
+
+    def test_a_pause_is_not_left_for_a_place_that_cuts_more(self):
+        # Before the word there is another line, in both files.
+        files = self._with_rumble(self._files((17.0, 19.45), (17.0, 19.45)), (19.5, 19.95))
+        assert self._point(files) == 20.0
+
     def test_for_a_pause_only_the_dub_counts(self):
         assert self._point(self._files((21.2, 23.2)), patch=False) == 20.0
 

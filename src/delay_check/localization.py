@@ -32,6 +32,7 @@ conversion.
 """
 import librosa
 import numpy as np
+from scipy.ndimage import minimum_filter1d
 
 from delay_check.commons import AnalysisCancelled, run_in_threads
 from delay_check.config import get_config
@@ -100,6 +101,15 @@ QUIET_EDGE_SEC = 0.06
 QUIET_DUB_EDGE_SEC = 0.15
 QUIET_LOST_DB = 20.0
 QUIET_BANDS_HZ = ((150, 4000), (4000, 11000))
+# A line only the reference has can be no louder than the dub as a whole, over
+# a rumble or music: what tells is that LINE_BAND_HZ rises LINE_RISE_DB over the
+# least of the LINE_FLOOR_SEC to each side, and that much more than in the dub.
+# Each second of it left out counts as LINE_LOST_DB, but the point only moves
+# for it to where it cuts no more. In three films it moves 2 of 74 patches.
+LINE_BAND_HZ = (300, 4000)
+LINE_RISE_DB = 8.0
+LINE_FLOOR_SEC = 1.0
+LINE_LOST_DB = 40.0
 
 # The scene the dub lacks can be longer than the jump: where the theatrical cut
 # had background, the extended one has its last line, and what is inserted cuts
@@ -457,13 +467,13 @@ def _loud_frames(audio: np.ndarray, hop: int, floor_dbfs: float = SILENT_DBFS) -
     return np.flatnonzero(_levels(audio, hop) >= floor_dbfs)
 
 
-def _band_levels(audio: np.ndarray, sr: int, hop: int) -> np.ndarray:
-    """Level (dB) of each frame in each of QUIET_BANDS_HZ, as (bands, frames)."""
+def _band_levels(audio: np.ndarray, sr: int, hop: int, bands=QUIET_BANDS_HZ) -> np.ndarray:
+    """Level (dB) of each frame in each of the bands (Hz), as (bands, frames)."""
     power = np.abs(librosa.stft(audio, n_fft=2 * hop, hop_length=hop)) ** 2
     freqs = librosa.fft_frequencies(sr=sr, n_fft=2 * hop)
     return np.stack([
         10 * np.log10(power[(freqs >= low) & (freqs < high)].mean(axis=0) + 1e-9)
-        for low, high in QUIET_BANDS_HZ
+        for low, high in bands
     ])
 
 
@@ -489,12 +499,28 @@ def _only_in_ref(
     return (ref_db >= SILENT_DBFS) & (louder >= BESIDE_CONTRAST_DB) & ~own
 
 
+def _line_in_ref(ref: np.ndarray, dub: np.ndarray, sr: int, hop: int) -> np.ndarray:
+    """Whether each frame has a line that the reference has and the dub does
+    not, however loud what is under it (see LINE_RISE_DB)."""
+    kernel = np.ones(BESIDE_SMOOTH_FRAMES) / BESIDE_SMOOTH_FRAMES
+    around = 2 * int(round(LINE_FLOOR_SEC * sr / hop)) + 1
+
+    def rise(audio):
+        level = np.convolve(_band_levels(audio, sr, hop, (LINE_BAND_HZ,))[0], kernel, "same")
+        return level - minimum_filter1d(level, around, mode="nearest")
+
+    ref_rise = rise(ref)
+    alone = (ref_rise >= LINE_RISE_DB) & (ref_rise - rise(dub) >= LINE_RISE_DB)
+    return alone & (_levels(ref, hop) >= SILENT_DBFS)
+
+
 def quiet_point(files: _Files, step: dict) -> float:
     """Where in its span (reference seconds) to put a located jump that
     inserts something, so that no edge cuts a word: the dub is cut there,
     and what is taken from the reference starts there and ends a jump later.
-    For a pause only the dub counts. The same point when no other is clearly
-    better, and on top of a frame-rate conversion."""
+    For a pause only the dub counts. Of the places that cut no more, then the
+    one that leaves out less of a line only the reference has. The same point
+    when no other is clearly better, and on top of a frame-rate conversion."""
     point, gap_sec = step["ref_sec"], step["jump_ms"] / 1000
     first = max(step["span_ref_sec"][0], point - QUIET_MOVE_SEC)
     last = min(step["span_ref_sec"][1], point + QUIET_MOVE_SEC)
@@ -516,19 +542,41 @@ def quiet_point(files: _Files, step: dict) -> float:
     allowed = (times >= first) & (times <= last)
     if not allowed.any():
         return point
-    if step.get("patch"):
-        begin, end = files.ref_audio(start, length), files.ref_audio(start + gap_sec, length)
-        cost = cost + edge(begin, QUIET_EDGE_SEC) + edge(end, QUIET_EDGE_SEC)
-        before, after = (
-            _only_in_ref(ref, dub, files.sr, files.hop) & (np.abs(times - point) <= 2.0)
-            for ref in (begin, end)
+
+    def nearest(sec):
+        return int(np.argmin(np.abs(times - sec)))
+
+    def best_from(origin, cost, places):
+        """The best of these places, or origin when none is clearly better."""
+        total = np.where(places, cost + QUIET_DB_PER_SEC * np.abs(times - origin), np.inf)
+        best = int(np.argmin(total))
+        better = total[best] <= cost[nearest(origin)] - QUIET_MIN_GAIN_DB
+        return float(times[best]) if better else origin
+
+    def left_out(before, after):
+        """Seconds left out with the point at each place: of what the first
+        has before it, and the second from it on."""
+        close = np.abs(times - point) <= 2.0
+        before, after = before & close, after & close
+        return frame_sec * (
+            np.cumsum(before) - before + np.sum(after) - np.cumsum(after) + after
         )
-        lost = np.cumsum(before) - before + np.sum(after) - np.cumsum(after) + after
-        cost = cost + QUIET_LOST_DB * frame_sec * lost
-    here = cost[int(np.argmin(np.abs(times - point)))]
-    total = np.where(allowed, cost + QUIET_DB_PER_SEC * np.abs(times - point), np.inf)
-    best = int(np.argmin(total))
-    return float(times[best]) if total[best] <= here - QUIET_MIN_GAIN_DB else point
+
+    if not step.get("patch"):
+        return best_from(point, cost, allowed)
+    begin, end = files.ref_audio(start, length), files.ref_audio(start + gap_sec, length)
+    cost = cost + edge(begin, QUIET_EDGE_SEC) + edge(end, QUIET_EDGE_SEC)
+    louder = [_only_in_ref(ref, dub, files.sr, files.hop) for ref in (begin, end)]
+    point_in_pause = best_from(point, cost + QUIET_LOST_DB * left_out(*louder), allowed)
+
+    alone = (
+        loud | _line_in_ref(ref, dub, files.sr, files.hop)
+        for loud, ref in zip(louder, (begin, end))
+    )
+    return best_from(
+        point_in_pause, cost + LINE_LOST_DB * left_out(*alone),
+        allowed & (cost <= cost[nearest(point_in_pause)]),
+    )
 
 
 def sound_beside(files: _Files, steps: list[dict], index: int) -> list[tuple[float, float]]:
