@@ -6,10 +6,11 @@ import soundfile as sf
 
 from delay_check import localization
 from delay_check.localization import (
-    _Files, _join_split_jumps, _read, _with_silence, edge_matches, jumps_out_of_order,
-    leftover_sound, locate_step, locate_steps, needs_patch, recheck_windows, silent_dub_sound,
-    split_silent_dub, split_step, sweep_between_jumps, sweep_content, switch_scores,
-    switch_span, uncovered_sound, uninformative_span, unsure_stretch,
+    _Files, _join_split_jumps, _read, _with_silence, background_span, edge_matches,
+    jumps_out_of_order, leftover_sound, locate_step, locate_steps, needs_patch,
+    recheck_windows, silent_dub_sound, split_silent_dub, split_step,
+    sweep_between_jumps, sweep_content, switch_scores, switch_span,
+    uncovered_sound, uninformative_span, unsure_stretch,
 )
 from delay_check.commons import AnalysisCancelled
 
@@ -1296,3 +1297,80 @@ class TestJoinSplitJumps:
         located = await locate_steps("ref", "dub", {"steps": [first, second]})
 
         assert [step["jump_ms"] for step in located] == [1377, 1380]
+
+
+class TestBackgroundSpan:
+    """The dub lacks 3 s of the reference from 20 s on, under a quiet
+    background both files share."""
+
+    SR = 44100
+    GAP = 3.0
+    JUMP = 20.0
+
+    def _files(self, ref, dub, ratio=1.0):
+        def reader(audio):
+            def read(start, duration):
+                out = np.zeros(int(round(duration * self.SR)), dtype=np.float32)
+                begin = int(round(start * self.SR))
+                part = audio[max(begin, 0):max(begin + len(out), 0)]
+                offset = max(-begin, 0)
+                out[offset:offset + len(part)] = part
+                return out
+            return read
+        return SimpleNamespace(
+            sr=self.SR, ratio=ratio, ref_audio=reader(ref), dub_audio=reader(dub),
+        )
+
+    def _pair(self, background):
+        jump, gap = int(self.JUMP * self.SR), int(self.GAP * self.SR)
+        rng = np.random.default_rng(1)
+        ref = background + 0.0003 * rng.standard_normal(len(background))
+        # What the dub lacks: a loud line.
+        ref[jump:jump + gap] += 0.05 * rng.standard_normal(gap)
+        dub = np.concatenate((background[:jump], background[jump + gap:]))
+        return ref.astype(np.float32), dub.astype(np.float32)
+
+    def _noise(self):
+        # Slow enough to be left after decimating.
+        noise = np.random.default_rng(0).standard_normal(50 * self.SR)
+        return 0.002 * np.convolve(noise, np.ones(12) / np.sqrt(12), "same")
+
+    def _span(self, files, first=10.0, last=40.0, point=JUMP):
+        return background_span(files, point, first, last, 0.0, self.GAP * 1000)
+
+    def test_leaves_out_where_the_background_already_matches(self):
+        first, last = self._span(self._files(*self._pair(self._noise())))
+        # Up to the jump, and what a fade between scenes can take.
+        assert self.JUMP - 2.5 <= first <= self.JUMP - 1
+        assert self.JUMP + 1 <= last <= self.JUMP + 2.5
+
+    def test_a_background_that_leaves_the_point_out_changes_nothing(self):
+        files = self._files(*self._pair(self._noise()))
+        assert self._span(files, point=30.0) == (10.0, 40.0)
+
+    def test_a_background_that_says_nothing_changes_nothing(self):
+        ref, _ = self._pair(self._noise())
+        other = np.random.default_rng(5).standard_normal(len(ref)).astype(np.float32) * 0.002
+        assert self._span(self._files(ref, other)) == (10.0, 40.0)
+
+    def test_a_hum_matches_both_delays_and_tells_nothing(self):
+        hum = 0.01 * np.sin(2 * np.pi * 50 * np.arange(50 * self.SR) / self.SR)
+        assert self._span(self._files(*self._pair(hum))) == (10.0, 40.0)
+
+    def test_digital_silence_tells_nothing(self):
+        silence = np.zeros(50 * self.SR, dtype=np.float32)
+        assert self._span(self._files(silence, silence)) == (10.0, 40.0)
+
+    def test_a_contradiction_changes_nothing(self):
+        # The delay after the jump shows first, and the one before it later.
+        ref = self._noise().astype(np.float32)
+        middle, gap = 25 * self.SR, int(self.GAP * self.SR)
+        dub = np.zeros_like(ref)
+        dub[:middle - gap] = ref[gap:middle]
+        dub[middle:] = ref[middle:]
+        assert self._span(self._files(ref, dub)) == (10.0, 40.0)
+
+    def test_a_short_span_and_a_conversion_are_left_as_they_are(self):
+        pair = self._pair(self._noise())
+        assert self._span(self._files(*pair), 19.0, 20.5) == (19.0, 20.5)
+        assert self._span(self._files(*pair, ratio=1.04)) == (10.0, 40.0)

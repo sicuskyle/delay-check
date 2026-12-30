@@ -89,6 +89,25 @@ PATCH_MIN_SOUND_SEC = 0.5
 # outside the span found by alignment.
 SPAN_MARGIN_SEC = 0.05
 
+# A span wider than this (s) is checked against the background both files
+# share (see background_span): its waveform still tells one delay from the
+# other where it is too quiet, or too even, for the MFCCs to. Windows of
+# BACKGROUND_WINDOW_SEC, every BACKGROUND_STEP_SEC, match a delay when they
+# correlate at least BACKGROUND_MIN within BACKGROUND_LAG_SEC of it, and
+# BACKGROUND_LEAD more than at the other delay (a steady hum matches both).
+# Observed on a film: 0.4 to 0.8 where the delay is right, 0.1 where not.
+# Around an edit the mix fades from one scene to the other, so either can show
+# on the wrong side of the jump: up to 1.1 s on two films. The span is left
+# BACKGROUND_FADE_SEC past them.
+BACKGROUND_SPAN_SEC = 2.0
+BACKGROUND_WINDOW_SEC = 0.5
+BACKGROUND_STEP_SEC = 0.25
+BACKGROUND_LAG_SEC = 0.02
+BACKGROUND_MIN = 0.4
+BACKGROUND_LEAD = 0.2
+BACKGROUND_FADE_SEC = 1.5
+BACKGROUND_DECIMATE = 5
+
 # A jump is split in two (see split_step) when at least SPLIT_MIN_PROBES
 # probes measure the same delay between its two, within SPLIT_AGREE_MS of
 # each other. On a real episode, the stretch between two such jumps
@@ -1039,6 +1058,73 @@ async def _fine(files: _Files, low: float, high: float, delay_a: float, delay_b:
     return start + best * frame_sec, (start + first * frame_sec, start + last * frame_sec)
 
 
+def _background_match(
+    files: _Files, start: float, length: float, delay_ms: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(middles_sec, correlations): how well the waveform of each short
+    window of the reference, from start on, matches the dub at that delay:
+    the highest normalized correlation within BACKGROUND_LAG_SEC of it."""
+    rate = files.sr / BACKGROUND_DECIMATE
+    size, lag = int(BACKGROUND_WINDOW_SEC * rate), int(BACKGROUND_LAG_SEC * rate)
+    hop = int(BACKGROUND_STEP_SEC * rate)
+
+    def windows(audio, width):
+        audio = audio[:len(audio) // BACKGROUND_DECIMATE * BACKGROUND_DECIMATE]
+        audio = audio.reshape(-1, BACKGROUND_DECIMATE).mean(axis=1)
+        return np.lib.stride_tricks.sliding_window_view(audio - audio.mean(), width)[::hop]
+
+    # A little more than length, for the last window to be whole.
+    length += BACKGROUND_WINDOW_SEC
+    ref = windows(files.ref_audio(start, length), size)
+    dub = windows(
+        files.dub_audio(start - lag / rate - delay_ms / 1000, length + 2 * lag / rate),
+        size + 2 * lag,
+    )
+    count = min(len(ref), len(dub))
+    ref, dub = ref[:count], dub[:count]
+    points = 2 ** int(np.ceil(np.log2(2 * size + 2 * lag)))
+    products = np.fft.irfft(
+        np.fft.rfft(dub, points) * np.conj(np.fft.rfft(ref, points)), points
+    )[:, :2 * lag + 1]
+    power = np.cumsum(np.pad(dub.astype(np.float64) ** 2, ((0, 0), (1, 0))), axis=1)
+    energy = np.maximum(power[:, size:] - power[:, :-size], 0.0)
+    norms = np.sqrt(energy) * np.linalg.norm(ref, axis=1, keepdims=True)
+    # Digital silence matches nothing.
+    best = np.where(norms > 1e-6, products / np.maximum(norms, 1e-6), 0.0).max(axis=1)
+    return start + (np.arange(count) * hop + size / 2) / rate, best
+
+
+def background_span(
+    files: _Files, ref_sec: float, first: float, last: float, delay_a: float, delay_b: float,
+) -> tuple[float, float]:
+    """The span of a jump placed at ref_sec (all reference seconds), without what the background
+    both files share leaves out.
+
+    Under a dialogue scene, or in a quiet one, the MFCCs match neither delay
+    and the span covers all of it, though the jump is over: a point taken
+    there would leave the scene off, and a quiet moment in it made a missing
+    scene pass for a pause. Where the waveforms match the delay before the
+    jump, it is still to come; where they match the one after, it is over.
+    Unchanged when they say nothing, or when they leave the point itself out.
+    """
+    if last - first <= BACKGROUND_SPAN_SEC or files.ratio != 1.0:
+        return first, last
+    gap_sec = max(delay_b - delay_a, 0) / 1000
+
+    def matching(start, delay_ms, other_ms):
+        middles, scores = _background_match(files, start, last - first, delay_ms)
+        _, others = _background_match(files, start, last - first, other_ms)
+        return middles[
+            (scores >= BACKGROUND_MIN) & (scores >= others + BACKGROUND_LEAD)
+        ]
+
+    # What only the reference has is left out: it matches neither.
+    before = matching(first, delay_a, delay_b) - BACKGROUND_FADE_SEC
+    after = matching(first + gap_sec, delay_b, delay_a) - gap_sec + BACKGROUND_FADE_SEC
+    begins, ends = max([first, *before]), min([last, *after])
+    return (begins, ends) if begins <= ref_sec <= ends else (first, last)
+
+
 async def locate_step(
     ref_sample, dub_sample, step: dict, files: _Files | None = None, ratio: float = 1.0,
 ) -> dict:
@@ -1069,6 +1155,7 @@ async def locate_step(
             break
 
     ref_sec, (first, last) = await _fine(files, low, high, delay_a, delay_b)
+    first, last = background_span(files, ref_sec, first, last, delay_a, delay_b)
     first, last = max(first - SPAN_MARGIN_SEC, 0.0), last + SPAN_MARGIN_SEC
     jump = step["jump_ms"]
 
