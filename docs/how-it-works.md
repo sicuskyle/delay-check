@@ -58,6 +58,8 @@ Each window gets a score from 0 to 100. Real dubbed content (different dialogue,
 7. **Progressive** if neighbouring reliable windows jump by more than 100 ms and there is at least one stretch where the delay holds. A single window that leaves the delay while the windows on both sides agree is not a jump.
 8. **Not constant** otherwise: a delay exists, but part of the file leaves it without following a pattern.
 
+A progressive delay that changes by 10 s or more at least 3 times between neighbouring reliable windows, whichever single window is left out (one that measured wrong looks like one or two of those changes), is two versions of a film. Unless the detail was asked for (`--versions`, `--plan`, `--patches`, or **Analyze versions** in the GUI), the analysis ends here and none of the phases below run. Three pairs of films had 8 to 18 such changes; no episode had more than one, and the ones that did lacked the opening.
+
 Thresholds are in milliseconds, not milliseconds per second, so the verdict does not depend on how long the file is or how far apart the windows are.
 
 ### Confidence level

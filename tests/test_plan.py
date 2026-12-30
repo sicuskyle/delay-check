@@ -141,6 +141,11 @@ class TestNoPlan:
                     "jump_ms")}
         assert "could not be located" in why_no_plan(_progressive(_LOCATED, bracket))
 
+    def test_two_versions_not_looked_at_in_detail(self):
+        result = _progressive(_LOCATED)
+        result.at_a_glance = True
+        assert "two different versions" in why_no_plan(result)
+
     def test_jumps_in_doubt(self, tmp_path):
         result = _progressive(_LOCATED)
         result.jumps_doubt = "two of the jumps contradict each other"

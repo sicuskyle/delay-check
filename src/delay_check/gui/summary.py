@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 from delay_check.api import AnalysisResult, Verdict
-from delay_check.drift import describe_start, describe_step, describe_unsure
+from delay_check.drift import describe_change, describe_start, describe_step, describe_unsure
 from delay_check.localization import hard_to_notice, split_silent_dub
 from delay_check.patches import describe_patches, describe_versions
 from delay_check.utils import ms_to_seconds, ms_to_timestamp, sec_to_ms
@@ -73,6 +73,19 @@ def _progressive_lines(progressive: dict, versions: str | None) -> list[str]:
     return lines
 
 
+def _versions_lines(progressive: dict, versions: str) -> list[str]:
+    """Two versions as the windows alone show them (see api.two_versions)."""
+    return [
+        f"{versions} No fixed delay corrects it: it usually has to be done by hand.",
+        f"At the first window the delay is {progressive['start_delay_ms']:.0f} ms. It changes "
+        "between these times of the reference:",
+        *(f"    {describe_change(step)}" for step in progressive["steps"]),
+        "There can be more changes: only some windows of the files were compared. Press "
+        '"Analyze versions" to find each point, the scenes to take from the reference and '
+        "what else does not match (on a long film it takes minutes).",
+    ]
+
+
 def _drift_check(drift: dict | None) -> Check:
     if drift is None:
         return Check("Timebase drift", NOT_DETECTED)
@@ -82,13 +95,14 @@ def _drift_check(drift: dict | None) -> Check:
     return Check("Timebase drift", DETECTED, value)
 
 
-def _progressive_check(progressive: dict | None) -> Check:
+def _progressive_check(progressive: dict | None, at_a_glance: bool = False) -> Check:
     if progressive is None:
         return Check("Progressive delay", NOT_DETECTED)
     steps = progressive["steps"]
+    least = "at least " if at_a_glance else ""
     return Check(
         "Progressive delay", DETECTED,
-        f"{len(steps)} jump(s), from {steps[0]['before_delay_ms']:.0f} "
+        f"{least}{len(steps)} jump(s), from {steps[0]['before_delay_ms']:.0f} "
         f"to {steps[-1]['after_delay_ms']:.0f} ms",
     )
 
@@ -274,7 +288,10 @@ def _describe(result: AnalysisResult) -> Summary:
     elif verdict is Verdict.PROGRESSIVE:
         versions = describe_versions(result)
         headline = "Two different versions" if versions else "The delay jumps at specific points"
-        details = _progressive_lines(progressive, versions)
+        details = (
+            _versions_lines(progressive, versions) if result.at_a_glance
+            else _progressive_lines(progressive, versions)
+        )
     elif verdict is Verdict.UNRELATED:
         headline = "No reliable delay found"
         details = [
@@ -291,6 +308,6 @@ def _describe(result: AnalysisResult) -> Summary:
 
     return Summary(
         False, headline,
-        [constant, _drift_check(drift), _progressive_check(progressive)],
+        [constant, _drift_check(drift), _progressive_check(progressive, result.at_a_glance)],
         details,
     )

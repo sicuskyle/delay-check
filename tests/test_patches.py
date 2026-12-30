@@ -76,6 +76,14 @@ class TestDescribeVersions:
         assert "lacks a scene the reference has" in text
         assert text.endswith("and has 00:00:24.000 the reference lacks.")
 
+    def test_from_the_windows_alone(self):
+        result = _result({"jump_ms": 54300.0}, {"jump_ms": 2000.0}, {"jump_ms": -12000.0})
+        result.at_a_glance = True
+        assert describe_versions(result) == (
+            "The dub lacks at least 00:00:56.300 the reference has and has at least "
+            "00:00:12.000 the reference lacks."
+        )
+
     def test_not_when_they_are_only_pauses(self):
         assert describe_versions(_result(_PAUSE, dict(_PAUSE, jump_ms=-2000.0))) is None
         assert describe_versions(AnalysisResult(segments=[])) is None

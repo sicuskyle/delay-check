@@ -74,6 +74,7 @@ Each case gives the expected verdict (`constant`, `drift`, `progressive`, `not_c
 
 | Field | Checks |
 |---|---|
+| `versions` | Whether the windows alone tell two versions of a film (`true`; without it, they must not) |
 | `delay_ms`, `tolerance_ms` | The constant delay |
 | `steps_ms`, `step_tolerance_ms` | The size of each jump |
 | `step_positions_dub_sec` | Where each jump is in the dub; must fall inside the reported span |

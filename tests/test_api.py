@@ -694,6 +694,46 @@ class TestRun:
         assert result.verdict is Verdict.PROGRESSIVE
         assert result.differing == []
 
+    _VERSIONS = _windows([0, 0, 40000, 95000, 95000, 97000, 137000, 177000])
+
+    @pytest.mark.asyncio
+    async def test_two_versions_stop_at_the_windows(self, monkeypatch):
+        async def locate(*args, **kwargs):
+            raise AssertionError("nothing is located unless asked for")
+
+        self._patch(monkeypatch, self._VERSIONS, locate)
+        stages = []
+        result = await api.run("ref.wav", "dub.wav", on_stage=stages.append)
+
+        assert result.verdict is Verdict.PROGRESSIVE
+        assert result.at_a_glance
+        jumps = [step["jump_ms"] for step in result.progressive["steps"]]
+        assert jumps == [40000, 55000, 2000, 40000, 40000]
+        assert stages == []
+
+    @pytest.mark.asyncio
+    async def test_two_versions_in_detail_go_on_from_the_windows(self, monkeypatch):
+        located = []
+
+        async def locate(ref_sample, dub_sample, progressive, should_stop=None, ratio=1.0):
+            located.append(progressive)
+            return progressive["steps"]
+
+        self._patch(monkeypatch, self._VERSIONS, locate)
+        first = await api.run("ref.wav", "dub.wav")
+
+        async def measure(*args, **kwargs):
+            raise AssertionError("already measured")
+
+        monkeypatch.setattr(api, "measure", measure)
+        monkeypatch.setattr(api, "needs_patch", lambda files, step: False)
+        result = await api.run(
+            "ref.wav", "dub.wav", versions_detail=True, measured=(first.segments, first.speed),
+        )
+
+        assert len(located) == 1
+        assert not result.at_a_glance
+
     async def _run_with_jumps(self, monkeypatch, jumps_ms, swept, spans=None):
         """run() on a progressive delay located with these jumps, the sweep
         between them finding `swept`; also the number of sweeps."""
@@ -905,3 +945,37 @@ class TestAnalyzeSampleCleanup:
             await api.analyze(_Source("ref.wav"), _Source("dub.wav"), keep_samples=True)
 
         assert discarded == ["ref.wav", "dub.wav"]
+
+
+class TestTwoVersions:
+    """Told from the windows alone, and not from one that measured wrong."""
+
+    @staticmethod
+    def _told(delays):
+        segments = [
+            {"Delay": delay, "Score": 90.0, "StartSec": 300.0 * i, "EndSec": 300.0 * i + 60,
+             "Retried": False}
+            for i, delay in enumerate(delays)
+        ]
+        return api.two_versions(api.evaluate(segments))
+
+    @pytest.mark.parametrize("delays", [
+        [0, 0, 40000, 40000, 95000, 95000, 125000, 125000],
+        [0, 0, -40000, -40000, -95000, -95000, -125000, -125000],  # only in the dub
+        [0, 54000, 261000, 335000, 335000, 479000],                # nearly every window
+    ])
+    def test_scenes(self, delays):
+        assert self._told(delays)
+
+    @pytest.mark.parametrize("delays", [
+        [0, 2000, 2000, 4000, 4000, 6000, 8000, 10000],  # pauses
+        [0, 0, 6400, 6400, 12100, 12100],                # short scenes
+        [0, 0, 2000, 57000, 4000, 4000, 6000, 6000],     # one window off
+        [57000, 0, 0, 2000, 57000, 4000, 4000],          # two of them
+        [0, 0, 90000, 90000, 90000, 92000, 92000],       # the opening is missing
+        [0, 0, 90000, 90000, 90000, 150000, 150000],     # and the ending
+        [0, 0, 2000, 2000, 4000, -57000],                # the last one
+        [0, 0, 0, 0, 0],
+    ])
+    def test_anything_else(self, delays):
+        assert not self._told(delays)

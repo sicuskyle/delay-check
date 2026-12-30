@@ -122,6 +122,19 @@ class TestDescribe:
                 "to 00:01:29.600).") in text
         assert text.index("Start:") < text.index("Jump 1:")
 
+    def test_two_versions_at_a_glance(self):
+        step = dict(_PROGRESSIVE["steps"][0], jump_ms=54300.0)
+        summary = describe(AnalysisResult(
+            segments=_SEGMENTS, verdict=Verdict.PROGRESSIVE, at_a_glance=True,
+            progressive={"start_delay_ms": -233, "total_jump_ms": 54300.0, "steps": [step]},
+        ))
+        assert summary.headline == "Two different versions"
+        assert summary.checks[2].value.startswith("at least 1 jump(s)")
+        text = _text(summary)
+        assert "lacks at least 00:00:54.300" in text
+        assert "00:01:00 - 00:02:00  the dub lacks 54.3 s" in text
+        assert '"Analyze versions"' in text
+
     def test_a_jump_whose_place_is_not_sure_is_pointed_out(self):
         step = {
             "before_delay_ms": 1048, "after_delay_ms": 791, "jump_ms": -257, "action": "cut",

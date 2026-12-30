@@ -84,6 +84,8 @@ def why_no_plan(result: AnalysisResult) -> str | None:
         return "the delay is not constant: part of the file has to be checked by hand"
     if result.verdict is Verdict.UNRELATED:
         return "no delay could be established between the files"
+    if result.at_a_glance:
+        return "the files are two different versions, and where each change is was not looked for"
     if result.verdict is Verdict.PROGRESSIVE:
         if any("dub_sec" not in step for step in result.progressive["steps"]):
             return "a jump could not be located: only the windows it is between are known"

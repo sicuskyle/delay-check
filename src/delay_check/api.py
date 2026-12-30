@@ -66,6 +66,11 @@ SMALL_CONVERSIONS = (
 )
 MIN_HELD_INTERVALS = 3
 
+# Changes of a whole scene the windows have to show for the analysis to stop
+# at "two different versions" (see two_versions). A missing opening song or a
+# single scene is quick to locate and to fix.
+MIN_VERSION_CHANGES = 3
+
 
 @dataclass
 class AnalysisResult:
@@ -83,6 +88,10 @@ class AnalysisResult:
     # it could be anywhere in when nothing nearby tells where it is
     # ("unsure_ref_sec"; see localization.unsure_stretch).
     progressive: dict | None = None
+    # The windows alone showed two versions of a film and nothing else was
+    # looked at (see two_versions and run): the jumps are only what changes
+    # from one window to the next, so there can be more, and none is located.
+    at_a_glance: bool = False
     confidence_percent: float | None = None
     out_of_sync: list[dict] = field(default_factory=list)
     # The frame-rate conversion check (see speed.detect_speed_ratio).
@@ -383,6 +392,30 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     return result
 
 
+def two_versions(result: AnalysisResult) -> bool:
+    """Whether the windows alone tell that the files are two versions of the
+    same thing: from one to the next, the delay changes by a whole scene at
+    least MIN_VERSION_CHANGES times.
+
+    A window that measured wrong looks like one or two of those changes, so
+    they have to be there whichever window is left out. When they are not,
+    the full analysis decides as with any other jump. Observed: 8 to 18
+    changes in three pairs of films, at most one in episodes.
+    """
+    if result.verdict is not Verdict.PROGRESSIVE:
+        return False
+    ordered = sorted(result.segments, key=lambda s: s["StartSec"])
+    windows = [s for s in ordered if s["Reliable"]]
+
+    def scenes(segments):
+        return sum(change >= SCENE_JUMP_MS for change in _changes(segments))
+
+    return all(
+        scenes(windows[:i] + windows[i + 1:]) >= MIN_VERSION_CHANGES
+        for i in range(len(windows))
+    )
+
+
 async def _check_edge_probes(ref_sample, dub_sample, result: AnalysisResult) -> None:
     """Adds to result.unmatched_edges an intro or ending that differs but
     left the edge window still matching: shorter than a window, or with
@@ -626,17 +659,28 @@ async def run(
     on_window: Callable[[int, int, dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_stage: Callable[[str], None] | None = None,
+    versions_detail: bool = False,
+    measured: tuple[list[dict], dict] | None = None,
 ) -> AnalysisResult:
     """measure(), evaluate(), and for a progressive delay, where each jump
     happens (see localization.locate_steps), on already extracted samples.
     Then the intro, the ending and, for a constant delay or one that jumps
     by whole scenes, the whole file are checked for content that differs.
+
+    Two versions of a film are done by hand, and everything after the
+    windows is what takes the time (over 4 of the 5 minutes on a film of
+    three hours). So when the windows tell (see two_versions) it stops there,
+    unless versions_detail is set. measured is what measure() gave before for
+    the same files, so going on from there does not repeat it.
     """
-    segments, speed = await measure(
+    segments, speed = measured or await measure(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
         on_stage=on_stage,
     )
     result = evaluate(segments, speed)
+    if not versions_detail and two_versions(result):
+        result.at_a_glance = True
+        return result
     if result.verdict is Verdict.PROGRESSIVE:
         # Dialogue can put a window off by as much as a small jump.
         try:
@@ -701,6 +745,8 @@ async def analyze(
     should_stop: Callable[[], bool] | None = None,
     keep_samples: bool = False,
     on_stage: Callable[[str], None] | None = None,
+    versions_detail: bool = False,
+    measured: tuple[list[dict], dict] | None = None,
 ) -> AnalysisResult:
     """Runs the whole pipeline for two files already validated by check_file.
     Requires utils.initialize() to have been called once beforehand.
@@ -715,6 +761,8 @@ async def analyze(
     possibly from other threads; once it returns True the analysis ends with
     AnalysisCancelled.
 
+    versions_detail and measured are those of run().
+
     With keep_cache off the samples are deleted before returning. A caller
     that still needs them afterwards (to show the audio) passes
     keep_samples=True and deletes result.ref_sample/dub_sample itself when
@@ -727,7 +775,7 @@ async def analyze(
         )
         result = await run(
             ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
-            on_stage=on_stage,
+            on_stage=on_stage, versions_detail=versions_detail, measured=measured,
         )
         completed = True
     finally:

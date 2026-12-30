@@ -79,6 +79,9 @@ delay-check original.mkv dubbed.mkv
 # Also list every window analyzed
 delay-check original.mkv dubbed.mkv --details
 
+# Two versions of a film (extended, theatrical): also find each change
+delay-check extended.dts theatrical.dub.ac3 --versions
+
 # Also write a plan for delay-sync: dubbed.json, next to the dub
 delay-check original.dts dubbed.eac3 --plan
 delay-check original.dts dubbed.eac3 --plan plans/episode.json
@@ -107,6 +110,8 @@ python -m delay_check.gui
 Pick or drag in the reference and dubbed files, choose the audio track if a file has several, and press **Analyze**. While it runs, the bar follows the windows, and the status line names each step that has no windows (the frame-rate check before them; locating the jumps and checking the content after them). The same button cancels it; closing the window cancels it too.
 
 The result is a checklist of the three diagnoses (constant delay, timebase drift, progressive delay), each tagged as detected or not, with the details below: the frame-rate conversion and `atempo` for a drift, the start delay and each jump for a progressive delay, and any note (a window slightly off, an intro or ending that does not match, a stretch whose content differs, sound the dub lacks or has left over at the start or the end).
+
+For [two versions of a film](#two-different-versions) the analysis stops at the verdict, and **Analyze versions** finds each change.
 
 After a constant or progressive delay, **Export plan...** writes the [plan for delay-sync](#plan-for-delay-sync), next to the dub with its name unless you pick another place. For any other verdict it stays disabled, and its tooltip says why. **Export patches...** writes the [scenes to take from the reference](#scenes-only-the-reference-has), when there are any.
 
@@ -193,6 +198,29 @@ THE DELAY JUMPS
 - **Can move**: how much earlier or later the point can be. Inside a pause there is nothing to align, so any place in that span fits equally well: the point is only the best guess, and the span is what to rely on. Where in it to edit is best decided by the dub's levels: the quietest place.
 
 When what moves the delay is scenes and not only pauses, the title says **Two different versions** (an extended cut against a theatrical one) and how much each one lacks.
+
+### Two different versions
+
+Two versions of a film usually have to be matched by hand, and finding every change is what takes most of the time (over 4 of the 5 minutes on a film of three hours). So when the delay changes by 10 s or more at least 3 times from one window to the next, the analysis stops there and says what the windows show:
+
+```
+TWO DIFFERENT VERSIONS
+----------------------
+ The dub lacks at least 00:05:08.116 the reference has. No fixed delay corrects
+ it: it usually has to be done by hand.
+
+ At the first window the delay is -1023 ms. It changes between these times of
+ the reference:
+
+  00:09:29 - 00:13:48  the dub lacks 37.2 s
+  00:13:48 - 00:18:07  the dub lacks 24.0 s
+```
+
+These are the changes between windows, so there can be more than are listed, and none has its exact point. Add `--versions` for all of it, as in the sections below: each jump, the scenes to take from the reference and what else does not match. `--plan` and `--patches` need that too, so they do it without being asked. In the GUI, **Analyze versions** appears next to **Analyze** and goes on from there.
+
+With fewer changes than that (an opening song or a scene that is missing), or when every scene is under 10 s, the full analysis runs as for any other pair: it is quick, and gives each point.
+
+### What does not match between the jumps
 
 When a jump is as long as a scene, the parts between jumps are checked too. What still does not match is listed:
 

@@ -75,9 +75,19 @@ def describe_versions(result: AnalysisResult) -> str | None:
     """What makes the two files different versions of the same thing (an
     extended cut against a theatrical one), or None when all that moves the
     delay is pauses: the scenes the dub lacks, or what it has and the
-    reference does not, when some of it is as long as a scene."""
+    reference does not, when some of it is as long as a scene. When only the
+    windows were looked at, how much each one lacks between them."""
     if result.verdict is not Verdict.PROGRESSIVE:
         return None
+    if result.at_a_glance:
+        jumps = [step["jump_ms"] / 1000 for step in result.progressive["steps"]]
+        sides = [
+            f"{who} at least {_ts(seconds)} {other}" for who, seconds, other in (
+                ("lacks", sum(j for j in jumps if j > 0), "the reference has"),
+                ("has", -sum(j for j in jumps if j < 0), "the reference lacks"),
+            ) if seconds > 0
+        ]
+        return f"The dub {' and '.join(sides)}."
     parts = []
     patches = list_patches(result)
     if patches:

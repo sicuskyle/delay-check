@@ -15,6 +15,7 @@ from delay_check.utils import (
 from delay_check.api import run, Verdict
 from delay_check.drift import (
     describe_unsure, print_jumps, print_progressive_delay, print_timebase_drift,
+    print_versions,
 )
 from delay_check.fileinfo import FileInfo
 from delay_check.localization import hard_to_notice, split_silent_dub
@@ -80,7 +81,10 @@ def _report_drift(result) -> None:
 
 def _report_progressive(result) -> None:
     progressive = result.progressive
-    print_progressive_delay(progressive, describe_versions(result))
+    if result.at_a_glance:
+        print_versions(progressive, describe_versions(result))
+    else:
+        print_progressive_delay(progressive, describe_versions(result))
     logging.info(
         "Progressive delay: %d step(s), total %.0f ms",
         len(progressive["steps"]), progressive["total_jump_ms"],
@@ -315,6 +319,10 @@ async def delay_check():
                 result = await run(
                     ref_sample_path, dub_sample_path,
                     on_window=progress.window, on_stage=progress.stage,
+                    # Both are written from where each jump is.
+                    versions_detail=(
+                        args.versions or args.plan is not None or args.patches is not None
+                    ),
                 )
             finally:
                 if not config.keep_cache:
@@ -366,13 +374,14 @@ def main():
 
 
 def initargs() -> argparse.Namespace:
-    """reference, dubbed, details, plan and patches: plan is None without
+    """reference, dubbed, details, versions, plan and patches: plan is None without
     --plan, "" for --plan alone (next to the dub) and the path given
     otherwise; patches likewise, with a folder."""
     parser = argparse.ArgumentParser(
         prog="delay-check",
         usage=(
             "delay-check [reference] [dubbed] [--details]\n"
+            "       delay-check [reference] [dubbed] --versions\n"
             "       delay-check [reference] [dubbed] --plan [FILE]\n"
             "       delay-check [reference] [dubbed] --patches [FOLDER]\n"
             "       delay-check --clear-cache   delete cached audio samples\n"
@@ -421,6 +430,16 @@ def initargs() -> argparse.Namespace:
     parser.add_argument(
         "--details", action="store_true",
         help="also list every window: where it is, its delay and its score"
+    )
+
+    parser.add_argument(
+        "--versions", action="store_true",
+        help=(
+            "when the files are two different versions (extended, theatrical), also\n"
+            "find each change: its exact point, the scenes to take from the reference\n"
+            "and what else does not match. Takes minutes on a long film; --plan and\n"
+            "--patches do it too"
+        )
     )
 
     parser.add_argument(

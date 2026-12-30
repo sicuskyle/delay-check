@@ -39,7 +39,7 @@ _SEGMENTS = [{"Delay": 1000, "Score": 50.0, "StartSec": 0.0, "EndSec": 60.0}]
 
 def _patch_pipeline(
     monkeypatch, verdict=Verdict.CONSTANT, plan=None, patches=None, details=False,
-    segments=_SEGMENTS, **fields,
+    segments=_SEGMENTS, versions=False, **fields,
 ):
     """Patches every delay_check() collaborator except the printing under
     test: the analysis "finds" an AnalysisResult with the given verdict, so
@@ -47,6 +47,7 @@ def _patch_pipeline(
     """
     monkeypatch.setattr(cli, "initargs", lambda: SimpleNamespace(
         reference="ref.mkv", dubbed="dub.mkv", plan=plan, patches=patches, details=details,
+        versions=versions,
     ))
     monkeypatch.setattr(
         cli, "get_file_data",
@@ -56,11 +57,17 @@ def _patch_pipeline(
     async def fake_audio_samples(ref_info, dub_info):
         return "ref_sample.wav", "dub_sample.wav"
 
-    async def fake_run(ref_sample, dub_sample, on_window=None, on_stage=None):
+    runs = []
+
+    async def fake_run(
+        ref_sample, dub_sample, on_window=None, on_stage=None, versions_detail=False,
+    ):
+        runs.append(versions_detail)
         return AnalysisResult(segments=segments, verdict=verdict, **fields)
 
     monkeypatch.setattr(cli, "audio_samples", fake_audio_samples)
     monkeypatch.setattr(cli, "run", fake_run)
+    return runs
 
 
 def _printed(capsys) -> str:
@@ -294,6 +301,40 @@ class TestDelayCheckOutcomes:
         assert "1 thing to do by hand: delay-sync lists it and writes nothing" in out
 
     @pytest.mark.asyncio
+    async def test_two_versions_at_a_glance(self, monkeypatch, capsys):
+        steps = [
+            dict(_PROGRESSIVE["steps"][0], jump_ms=54300.0),
+            dict(_PROGRESSIVE["steps"][0], jump_ms=-12000.0),
+        ]
+        _patch_pipeline(
+            monkeypatch, Verdict.PROGRESSIVE, at_a_glance=True,
+            progressive={"start_delay_ms": -233, "total_jump_ms": 42300.0, "steps": steps},
+        )
+
+        assert await cli.delay_check() is None
+
+        out = _printed(capsys)
+        assert "TWO DIFFERENT VERSIONS" in out
+        assert "The dub lacks at least 00:00:54.300 the reference has and has at least " in out
+        assert "At the first window the delay is -233 ms" in out
+        assert "00:01:00 - 00:02:00 the dub lacks 54.3 s" in out
+        assert "00:01:00 - 00:02:00 the reference lacks 12.0 s" in out
+        assert "add --versions" in out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked, detail", [
+        ({}, False), ({"versions": True}, True), ({"plan": ""}, True), ({"patches": ""}, True),
+    ])
+    async def test_what_looks_at_the_versions_in_detail(self, monkeypatch, asked, detail):
+        monkeypatch.setattr(cli, "_export_plan", lambda *args: None)
+        monkeypatch.setattr(cli, "_export_patches", lambda *args: None)
+        runs = _patch_pipeline(monkeypatch, median_delay_ms=0, confidence_percent=99.0, **asked)
+
+        await cli.delay_check()
+
+        assert runs == [detail]
+
+    @pytest.mark.asyncio
     async def test_scenes_only_the_reference_has_are_listed_and_written(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -472,6 +513,9 @@ class TestInitargs:
         args = initargs()
         assert (args.reference, args.dubbed) == (str(ref), str(dub))
         assert (args.plan, args.patches, args.details) == (None, None, False)
+        assert args.versions is False
+        monkeypatch.setattr("sys.argv", ["delay-check", str(ref), str(dub), "--versions"])
+        assert initargs().versions is True
 
     @pytest.mark.parametrize("extra, plan", [
         (["--plan"], ""), (["--plan", "out.json"], "out.json"), (["--plan=out.json"], "out.json"),

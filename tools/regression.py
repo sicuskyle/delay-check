@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from delay_check.api import analyze, Verdict
+from delay_check.api import analyze, evaluate, two_versions, Verdict
 from delay_check.commons import set_console_output
 from delay_check.drift import KNOWN_CONVERSIONS
 from delay_check.patches import list_patches
@@ -46,7 +46,7 @@ def run_case(case: dict) -> tuple[str, str]:
     try:
         ref_info = check_file(reference, "reference", case.get("reference_track", 1))
         dub_info = check_file(dubbed, "dubbed", case.get("dubbed_track", 1))
-        result = asyncio.run(analyze(ref_info, dub_info))
+        result = asyncio.run(analyze(ref_info, dub_info, versions_detail=True))
     except (FileValidationError, AudioProcessingError) as e:
         return "ERROR", str(e)
 
@@ -54,6 +54,15 @@ def run_case(case: dict) -> tuple[str, str]:
     found = f"{result.verdict.value}, median delay {result.median_delay_ms} ms"
     if result.verdict is not expected:
         return "FAIL", f"expected {expected.value}, got {found}"
+
+    # The cases run in full; whether a normal analysis would have stopped at
+    # "two different versions" is told by the same windows. Always checked:
+    # it must not happen to any other pair.
+    versions = two_versions(evaluate(result.segments, result.speed))
+    if versions:
+        found += ", two versions"
+    if versions != case.get("versions", False):
+        return "FAIL", f"expected two versions {case.get('versions', False)}, got {found}"
 
     expected_delay = case.get("delay_ms")
     if expected_delay is not None:

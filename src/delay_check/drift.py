@@ -252,6 +252,14 @@ def describe_step(step: dict) -> str:
     )
 
 
+def describe_change(step: dict) -> str:
+    """One line for a jump known only from the two windows it is between, in
+    two versions of a film: how much one of them lacks around there."""
+    first, last = (_ts(step[key])[:-4] for key in ("before_time_sec", "after_time_sec"))
+    who = "the dub lacks" if step["jump_ms"] > 0 else "the reference lacks"
+    return f"{first} - {last}  {who} {abs(step['jump_ms']) / 1000:.1f} s"
+
+
 def _jump_row(number: int, step: dict, ref_width: int) -> str:
     """The row of a located jump in the table of print_jumps()."""
     ref = _ts(step["ref_sec"])
@@ -306,6 +314,22 @@ def print_jumps(steps: list[dict]) -> None:
     say("Original dub: its place in the file before any fix, the delay included; not the "
         "place to use once that is applied. Can move: how much earlier or later the point "
         "can go; any place in between fits.")
+
+
+def print_versions(progressive: dict, versions: str) -> None:
+    """Two versions as the windows alone show them (see api.two_versions)."""
+    heading("Two different versions")
+    say(f"{versions} No fixed delay corrects it: it usually has to be done by hand.")
+    echo()
+    say(f"At the first window the delay is {progressive['start_delay_ms']:.0f} ms. It changes "
+        "between these times of the reference:")
+    echo()
+    for step in progressive["steps"]:
+        echo(f"  {describe_change(step)}")
+    echo()
+    say("There can be more changes: only some windows of the files were compared. For each "
+        "point, the scenes to take from the reference and what else does not match, add "
+        "--versions (on a long film it takes minutes).")
 
 
 def print_progressive_delay(progressive: dict, versions: str | None = None) -> None:

@@ -228,11 +228,19 @@ class MainWindow(QMainWindow):
         self._analyze = QPushButton("Analyze")
         self._analyze.setEnabled(False)
         self._analyze.clicked.connect(self._on_analyze_clicked)
+        # Only for two versions of a film, where Analyze stops at the verdict.
+        self._analyze_versions = QPushButton("Analyze versions")
+        self._analyze_versions.setToolTip(
+            "Find each change between the two versions; takes minutes on a long film"
+        )
+        self._analyze_versions.setVisible(False)
+        self._analyze_versions.clicked.connect(self._on_analyze_versions)
         self._progress = QProgressBar()
         self._progress.setTextVisible(False)
         self._status = QLabel("Select a reference and a dubbed file.")
         run = QHBoxLayout()
         run.addWidget(self._analyze)
+        run.addWidget(self._analyze_versions)
         run.addWidget(self._progress, 1)
         run.addWidget(self._status)
         # The main window only states the verdict; the per-window data lives
@@ -327,6 +335,8 @@ class MainWindow(QMainWindow):
             self._cache_status.setText("Cache is already empty.")
 
     def _on_files_changed(self):
+        # It goes on from the last result, which is of the files before.
+        self._analyze_versions.setVisible(False)
         self._set_running(False)
         if self._analyze.isEnabled():
             self._status.setText("Ready.")
@@ -337,6 +347,9 @@ class MainWindow(QMainWindow):
         else:
             self._cancel()
 
+    def _on_analyze_versions(self):
+        self._start(self._result)
+
     def _cancel(self):
         # Takes effect within moments during extraction (ffmpeg is killed)
         # and at the end of the current window during the analysis.
@@ -344,17 +357,19 @@ class MainWindow(QMainWindow):
         self._analyze.setEnabled(False)
         self._status.setText("Cancelling...")
 
-    def _release_result(self):
+    def _release_result(self, keep_samples: bool = False):
         """Drops the current result: closes its details window and, with
-        keep_cache off, deletes the samples that were kept for it.
+        keep_cache off, deletes the samples that were kept for it, unless
+        the next analysis reads them.
         """
         if self._details_dialog is not None:
             self._details_dialog.close()
             self._details_dialog = None
-        if self._result is not None and not get_config().keep_cache:
+        if self._result is not None and not keep_samples and not get_config().keep_cache:
             discard_samples(self._result.ref_sample, self._result.dub_sample)
         self._result = None
         self._analyzed = None
+        self._analyze_versions.setVisible(False)
         self._show_details.setEnabled(False)
         self._export_plan.setEnabled(False)
         self._export_patches.setEnabled(False)
@@ -412,8 +427,9 @@ class MainWindow(QMainWindow):
             return
         self._status.setText(f"Patches written: {len(paths)} files")
 
-    def _start(self):
-        self._release_result()
+    def _start(self, previous=None):
+        """previous: the result to go on from (see AnalysisWorker)."""
+        self._release_result(keep_samples=previous is not None)
         self._reset_checklist()
         self._headline.clear()
         self._details.clear()
@@ -425,7 +441,7 @@ class MainWindow(QMainWindow):
 
         self._worker = AnalysisWorker(
             self._ref.path, self._ref.track_number,
-            self._dub.path, self._dub.track_number, self,
+            self._dub.path, self._dub.track_number, self, previous,
         )
         self._analyzed = (
             _analyzed_file(self._ref.path, "reference", self._ref.track_number),
@@ -453,6 +469,7 @@ class MainWindow(QMainWindow):
     def _on_result(self, result):
         self._result = result
         self._show_details.setEnabled(True)
+        self._analyze_versions.setVisible(result.at_a_glance)
         no_plan = why_no_plan(result)
         self._export_plan.setEnabled(no_plan is None)
         self._export_plan.setToolTip(
@@ -463,6 +480,8 @@ class MainWindow(QMainWindow):
         self._export_patches.setEnabled(has_patches)
         self._export_patches.setToolTip(
             _PATCHES_TIP if has_patches
+            else "No patches: the scenes were not looked for."
+            if result.at_a_glance
             else "No patches: no jump is a scene only the reference has."
         )
         summary = describe(result)
