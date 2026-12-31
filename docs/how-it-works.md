@@ -18,12 +18,16 @@ A dub converted between 23.976, 24 and 25 fps plays about 4% faster or slower. T
 
 Before the windows, the tool tries each conversion (25/23.976, 23.976/25, 25/24, 24/25) on three probe windows, with the dub stretched back to the reference's speed. The right one stands out clearly: on real material it scores around 50, against 10-15 for the rest. It is applied when it scores at least 1.5 times the unconverted read and clears `confidence_threshold`.
 
-These probes read both files at the same place, so a recap of most of a minute that only one has leaves the unconverted read with almost nothing in common, and stretching the dub can bring the content closer and win without any conversion. So do minutes of missing scenes, and there music at another speed can win by chance. When a conversion seems to win, it has to win twice more:
+These probes read both files at the same place, so a recap of most of a minute that only one has leaves the unconverted read with almost nothing in common, and stretching the dub can bring the content closer and win without any conversion. So do minutes of missing scenes, and there music at another speed can win by chance. So when a conversion seems to win, nine more places are read. It is applied at once when at least 6 of the twelve are clear and measure the same delay, within 10 s to leave room for pauses and logos: with a conversion that is not there, the delay goes on moving 4% from one place to the next. Over places moved a little each time, 7 to 12 agreed on four real dubs converted, and at most 4 on seven pairs without a conversion (70 tries). In a file under 20 minutes the 10 s are fewer, as 4% of it is only seconds.
 
-- over nine more places, against the unconverted read (the median of the twelve);
+Without that, for example when whole scenes are missing too, it has to win twice more:
+
+- over the twelve places, against the unconverted read (the median);
 - against the unconverted dub searched up to 240 s to each side, at three places in the first half of the file, since every missing scene moves the rest further out of reach. The conversion is searched the same way if it no longer wins clearly.
 
 Moving the three places a little, two films with 13 and about 55 changes and no conversion showed one in 4 of 52 tries before the nine places were added, and in none since; real conversions still win by 1.7 times or more. Pairs with no sign of a conversion skip all this.
+
+With little shared sound the three places can miss a real one: a dub scored 17 there and 27 over the twelve. So the twelve are also read when no conversion wins but the length of the files is within 2% of what one would give, unless the unconverted read already wins clearly.
 
 Smaller differences (24 vs 23.976, 0.1%) barely affect one window and are measured in Phase 2.
 
@@ -50,7 +54,7 @@ Each window gets a score from 0 to 100. Real dubbed content (different dialogue,
 ## Phase 2: Verdict
 
 1. **Reliable windows**: a window counts when its score clears `confidence_threshold`, or when another window landed on the same delay (within 25 ms). Unrelated audio puts each window's peak somewhere random, so windows that are neither are left out of everything below.
-2. **Drift** if a frame-rate conversion was found in Phase 0. The conversion is taken out of every window (between 25/23.976 and 25/24, only 0.1% apart, the one whose rest holds best between jumps: each jump weighs the same at any speed, so the stretches in between decide). If the rest is flat, the delays are fitted to a line for the exact speed, `atempo` and the delay left after it. If it still jumps, the dub was also edited: the jumps are reported on top of the conversion, sized for the dub once its tempo is corrected.
+2. **Drift** if a frame-rate conversion was found in Phase 0. The conversion is taken out of every window (between 25/23.976 and 25/24, only 0.1% apart, the one whose rest holds best between jumps: each jump weighs the same at any speed, so the stretches in between decide). When neither holds at least twice as well as the other, they are told apart inside those stretches: with the wrong one the delay moves 1 ms per second there, so it is measured 60, 120 and 200 s apart around each window. Six regular pauses of 375 ms, on a real dub, add up to almost that 0.1% and made the windows alone pick the wrong one. If the rest is flat, the delays are fitted to a line for the exact speed, `atempo` and the delay left after it. If it still jumps, the dub was also edited: the jumps are reported on top of the conversion, sized for the dub once its tempo is corrected.
 
    Then the **pitch** is compared, as it decides which filter corrects the speed. In the 5 windows that correlated best, already aligned, the spectrum of both files is read once per second between 200 and 5000 Hz on a logarithmic scale, each frequency against the level around it. The dub's is matched as it is and moved back by the speed difference; over the music and effects both share, only one of them can match. The pitch moved, or did not, when the median of the windows favours one by at least 0.05. Over 26 stretches of six real dubs in another language the right one won by 0.02 to 0.95, by 0.09 or more in the median of each dub; in unrelated audio they stay within 0.02 of each other. Differences under 1% are not checked.
 3. **Unrelated** if fewer than 3 windows are reliable.

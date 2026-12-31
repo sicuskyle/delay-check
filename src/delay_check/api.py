@@ -21,7 +21,7 @@ from delay_check.localization import (
     uncovered_sound, unsure_stretch,
 )
 from delay_check.pitch import MIN_SPEED_DIFFERENCE, pitch_change
-from delay_check.speed import detect_speed_ratio
+from delay_check.speed import detect_speed_ratio, settle_ratio
 from delay_check.utils import (
     AudioProcessingError, discard_samples, get_sample_pair, sample_length_sec,
 )
@@ -66,6 +66,11 @@ SMALL_CONVERSIONS = (
     KNOWN_CONVERSIONS["23.976 -> 24 fps"], KNOWN_CONVERSIONS["24 -> 23.976 fps"],
 )
 MIN_HELD_INTERVALS = 3
+
+# Of two conversions 0.1% apart, the windows alone tell the right one when what
+# it leaves is at most this fraction of what the other does. When they told
+# wrong, on two dubs with jumps, it was 0.80 to 0.97.
+CLEAR_UNEVENNESS = 0.5
 
 # Changes of a whole scene the windows have to show for the analysis to stop
 # at "two different versions" (see two_versions). A missing opening song or a
@@ -253,12 +258,20 @@ def _small_speed_with_jumps(reliable: list[dict], hold_ms: float, tolerance_ms: 
     return _jumps_on_speed(reliable, best, tolerance_ms)
 
 
-def _conversion_drift(reliable: list[dict], ratio: float, tolerance_ms: float):
+def _near_conversions(ratio: float) -> list[float]:
+    """The known conversions the probes cannot tell from ratio."""
+    return [r for r in KNOWN_CONVERSIONS.values() if abs(r / ratio - 1) < 0.005]
+
+
+def _conversion_drift(
+    reliable: list[dict], ratio: float, tolerance_ms: float, settled: float | None = None,
+):
     """(drift, progressive) for a dub with a frame-rate conversion.
 
     The conversions closest to the one the probes picked (25/23.976 and
     25/24 are only 0.1% apart and probe almost alike) are each taken out of
     the windows; the right one leaves a rest that holds (see _unevenness).
+    settled is the one already told by other means (see _settle_conversion).
     When that rest still jumps, the dub was also edited (see
     _jumps_on_speed).
     """
@@ -269,9 +282,8 @@ def _conversion_drift(reliable: list[dict], ratio: float, tolerance_ms: float):
         del drift["delay_after_tempo_ms"]
         return drift, None
 
-    nearby = [r for r in KNOWN_CONVERSIONS.values() if abs(r / ratio - 1) < 0.005]
-    ratio = min(
-        nearby or [ratio],
+    ratio = settled or min(
+        _near_conversions(ratio) or [ratio],
         key=lambda r: _unevenness(_without_speed(reliable, r), tolerance_ms),
     )
     edited = _jumps_on_speed(reliable, ratio, tolerance_ms)
@@ -342,7 +354,7 @@ def evaluate(segment_results: list[dict], speed: dict | None = None) -> Analysis
     if speed is not None and speed.get("label"):
         result.verdict = Verdict.DRIFT
         result.drift, result.progressive = _conversion_drift(
-            reliable, speed["ratio"], tolerance["poor"]
+            reliable, speed["ratio"], tolerance["poor"], speed.get("settled")
         )
         return result
 
@@ -634,6 +646,25 @@ async def _check_jumps(ref_sample, dub_sample, result: AnalysisResult, should_st
         )
 
 
+async def _settle_conversion(ref_sample, dub_sample, segments, speed, should_stop=None) -> None:
+    """Sets speed["settled"] when the windows alone do not make clear which of
+    two conversions 0.1% apart it is. Pauses inserted at a regular pace add up
+    to nearly that much (six of 375 ms in 43 minutes, on a real dub), and the
+    wrong one is seconds off by the end of an episode.
+    """
+    if speed.get("label") is None:
+        return
+    near = _near_conversions(speed["ratio"])
+    windows = [s for s in segments if s["Score"] >= get_config().confidence_threshold]
+    if len(near) != 2 or len(windows) < 2:
+        return
+    tolerance_ms = get_config().drift_tolerance["poor"]
+    uneven = sorted(_unevenness(_without_speed(windows, r), tolerance_ms)[0] for r in near)
+    if uneven[0] <= CLEAR_UNEVENNESS * uneven[1]:
+        return
+    speed["settled"] = await settle_ratio(ref_sample, dub_sample, windows, *near, should_stop)
+
+
 async def measure(
     ref_sample: Path,
     dub_sample: Path,
@@ -650,6 +681,7 @@ async def measure(
         ref_sample, dub_sample, on_window=on_window, should_stop=should_stop,
         speed_ratio=speed["ratio"],
     )
+    await _settle_conversion(ref_sample, dub_sample, segments, speed, should_stop)
     return segments, speed
 
 

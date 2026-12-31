@@ -356,7 +356,11 @@ class TestAnalyze:
 
         monkeypatch.setattr(api, "get_sample_pair", lambda ref, dub, should_stop=None: (ref, dub))
         monkeypatch.setattr(api, "detect_speed_ratio", fake_speed)
+        async def not_told(*args):
+            return None
+
         monkeypatch.setattr(api, "segment_delays", fake_segment_delays)
+        monkeypatch.setattr(api, "settle_ratio", not_told)
 
         result = await api.analyze("ref", "dub")
 
@@ -979,3 +983,66 @@ class TestTwoVersions:
     ])
     def test_anything_else(self, delays):
         assert not self._told(delays)
+
+
+class TestSettleConversion:
+    """Which of two conversions 0.1% apart it is, when the windows alone do
+    not tell."""
+
+    _PAL = KNOWN_CONVERSIONS["23.976 -> 25 fps"]
+    _NEAR = KNOWN_CONVERSIONS["24 -> 25 fps"]
+
+    def _segments(self, pauses_ms):
+        """Windows every 326 s of a dub 25/23.976 faster, with the pauses
+        found so far in each."""
+        return [
+            {
+                "StartSec": 326.0 * i, "EndSec": 326.0 * i + 60, "Score": 40.0,
+                "Delay": (326 * i + 30) * (1 - 1 / self._PAL) * 1000 + pause,
+            }
+            for i, pause in enumerate(pauses_ms)
+        ]
+
+    def _patch(self, monkeypatch, answer):
+        asked = []
+
+        async def settle(ref, dub, windows, *near_and_stop):
+            asked.append(near_and_stop[:2])
+            return answer
+
+        monkeypatch.setattr(api, "settle_ratio", settle)
+        return asked
+
+    @pytest.mark.asyncio
+    async def test_not_asked_when_the_windows_tell(self, monkeypatch):
+        asked = self._patch(monkeypatch, None)
+        speed = {"ratio": self._NEAR, "label": "25/24"}
+        await api._settle_conversion("ref", "dub", self._segments([0] * 9), speed)
+        assert asked == []
+        assert "settled" not in speed
+
+    @pytest.mark.asyncio
+    async def test_regular_pauses_look_like_the_other_one(self, monkeypatch):
+        # The pauses of a real dub, 375 ms each: at nearly every window, where
+        # the 0.1% moves the delay 312 ms the other way.
+        segments = self._segments([0, 0, 0, -375, -750, -1125, -1500, -1875, -2250])
+        asked = self._patch(monkeypatch, self._PAL)
+        speed = {"ratio": self._PAL, "label": "25/23.976"}
+        for segment in segments:
+            segment["Reliable"] = True
+        near = (self._PAL, self._NEAR)
+        assert min(near, key=lambda ratio: api._unevenness(
+            api._without_speed(segments, ratio), 100
+        )) == self._NEAR
+
+        await api._settle_conversion("ref", "dub", segments, speed)
+
+        assert [set(pair) for pair in asked] == [set(near)]
+        assert speed["settled"] == self._PAL
+        assert evaluate(segments, speed).drift["conversion"] == "23.976 -> 25 fps"
+
+    @pytest.mark.asyncio
+    async def test_nothing_to_settle_without_a_conversion(self, monkeypatch):
+        asked = self._patch(monkeypatch, None)
+        await api._settle_conversion("ref", "dub", _SEGMENTS, {"ratio": 1.0, "label": None})
+        assert asked == []

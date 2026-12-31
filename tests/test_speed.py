@@ -4,7 +4,10 @@ import pytest
 from delay_check import speed
 from delay_check.confidence import mark_reliable
 from delay_check.fgp import stretch_frames
-from delay_check.speed import CANDIDATE_RATIOS, choose_ratio, detect_speed_ratio
+from delay_check.speed import (
+    CANDIDATE_RATIOS, MORE_POSITIONS, PROBE_POSITIONS, choose_by_slopes, choose_ratio,
+    delays_agree, detect_speed_ratio, settle_ratio,
+)
 
 
 class TestStretchFrames:
@@ -77,7 +80,10 @@ class TestDetectSpeedRatio:
             return wide[label(ratio)]
 
         monkeypatch.setattr(speed, "get_duration", lambda path: 2_500_000)
-        monkeypatch.setattr(speed, "_probe_score", lambda *a: narrow.get(label(a[4]), 10.0))
+        # Each place measures another delay, as with no conversion.
+        monkeypatch.setattr(
+            speed, "_probe", lambda *a: (a[6] * 1000, narrow.get(label(a[4]), 10.0))
+        )
         monkeypatch.setattr(speed, "_wide_probe_score", wide_score)
         return searched
 
@@ -121,7 +127,8 @@ class TestDetectSpeedRatioWithScenesMissing:
             return score
 
         monkeypatch.setattr(speed, "get_duration", lambda path: 2_500_000)
-        monkeypatch.setattr(speed, "_probe_score", scored("narrow", narrow))
+        score = scored("narrow", narrow)
+        monkeypatch.setattr(speed, "_probe", lambda *a: (a[6] * 1000, score(*a)))
         monkeypatch.setattr(speed, "_wide_probe_score", scored("wide", wide))
         return made
 
@@ -164,6 +171,153 @@ class TestDetectSpeedRatioWithScenesMissing:
         )
         assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
         assert {position for _, _, position in made} == set(speed.PROBE_POSITIONS)
+
+
+class TestDelaysAgree:
+    _EPISODE = 2700.0
+    _RATIO = 25 / 24
+    _PLACES = sorted(PROBE_POSITIONS + MORE_POSITIONS)
+
+    def _agree(self, delays, score=30.0, span_sec=_EPISODE):
+        return delays_agree([(d, score) for d in delays], self._RATIO, span_sec, threshold=20)
+
+    def test_a_real_conversion_holds_its_delay(self):
+        assert self._agree([-0.5] * 12)
+
+    def test_pauses_on_top_of_it_move_the_delay_a_little(self):
+        assert self._agree([0, 0, 0, 2, 2, 2, 4, 4, 6, 6, 8, 8])
+
+    @pytest.mark.parametrize("span_sec", [300.0, 1300.0, 2700.0, 9000.0])
+    def test_a_false_one_moves_it_along_the_file(self, span_sec):
+        delays = [place * span_sec * (self._RATIO - 1) for place in self._PLACES]
+        assert not self._agree(delays, span_sec=span_sec)
+
+    def test_places_that_measured_nothing_do_not_count(self):
+        assert not self._agree([-0.5] * 12, score=15.0)
+
+    def test_a_few_places_are_not_enough(self):
+        assert not self._agree([0.0] * 5 + [100.0 * i for i in range(1, 8)])
+
+
+class TestDetectSpeedRatioByLength:
+    """A conversion too weak to win at three places, or not clearly enough
+    over the unconverted dub."""
+
+    def _patch(self, monkeypatch, score, delay, dub_ms=2_400_000):
+        """score(label, position) and delay(label, position) of each probe;
+        returns the probes made. The reference lasts 2 500 000 ms, 25/24 of
+        what the dub does by default."""
+        made = []
+
+        def probe(ref, dub, ref_sec, dub_sec, ratio, max_sec, position):
+            label = next((k for k, r in CANDIDATE_RATIOS.items() if r == ratio), "1")
+            made.append((label, position))
+            return delay(label, position), score(label, position)
+
+        def wide(*args):
+            made.append(("wide", args[6]))
+            return 26.0
+
+        monkeypatch.setattr(
+            speed, "get_duration", lambda path: 2_500_000 if path == "ref" else dub_ms
+        )
+        monkeypatch.setattr(speed, "_probe", probe)
+        monkeypatch.setattr(speed, "_wide_probe_score", wide)
+        return made
+
+    @staticmethod
+    def _weak_at_first(label, position):
+        if label != "25/24":
+            return 14.0
+        return 17.0 if position in PROBE_POSITIONS else 30.0
+
+    @pytest.mark.asyncio
+    async def test_the_length_makes_it_look_at_more_places(self, monkeypatch):
+        # Observed on a dub with little shared sound: 17 at three places, 27
+        # over the twelve.
+        made = self._patch(monkeypatch, self._weak_at_first, lambda label, position: -1.0)
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] == "25/24"
+        assert "wide" not in {label for label, _ in made}
+
+    @pytest.mark.asyncio
+    async def test_not_when_the_length_says_nothing(self, monkeypatch):
+        made = self._patch(
+            monkeypatch, self._weak_at_first, lambda label, position: -1.0, dub_ms=2_500_000
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+        assert {position for _, position in made} == set(PROBE_POSITIONS)
+
+    @pytest.mark.asyncio
+    async def test_not_when_the_unconverted_dub_already_matches(self, monkeypatch):
+        # A dub without the opening is as much shorter as a converted one.
+        made = self._patch(
+            monkeypatch, lambda label, position: 48.0 if label == "1" else 13.0,
+            lambda label, position: -1.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+        assert {position for _, position in made} == set(PROBE_POSITIONS)
+
+    @pytest.mark.asyncio
+    async def test_places_that_agree_are_enough(self, monkeypatch):
+        # Observed with pauses on top: 36 against 26 for the unconverted dub
+        # searched wide, under the 1.5 times it takes otherwise.
+        self._patch(
+            monkeypatch, lambda label, position: 36.0 if label == "25/24" else 14.0,
+            lambda label, position: 2.0 if position < 0.5 else 4.0,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] == "25/24"
+
+    @pytest.mark.asyncio
+    async def test_the_length_alone_is_not_enough(self, monkeypatch):
+        self._patch(
+            monkeypatch, lambda label, position: 28.0 if label == "25/24" else 14.0,
+            lambda label, position: position * 100,
+        )
+        assert (await detect_speed_ratio("ref", "dub", max_sec=60))["label"] is None
+
+
+class TestSettleRatio:
+    _PAL = CANDIDATE_RATIOS["25/23.976"]
+    _NEAR = CANDIDATE_RATIOS["25/24"]
+
+    def test_the_delay_holds_with_the_right_one(self):
+        # Observed with pauses on top: two pairs have one between them.
+        slopes = [0.0, 0.01, -0.02, 0.0, 3.4, 1.9]
+        assert choose_by_slopes(slopes, self._PAL, self._NEAR) == self._PAL
+
+    def test_it_moves_one_ms_per_second_with_the_other(self):
+        slopes = [1.0, 1.03, 0.98, 1.0, 4.3]
+        assert choose_by_slopes(slopes, self._NEAR, self._PAL) == self._PAL
+        # The other way round it moves back.
+        assert choose_by_slopes([-s for s in slopes], self._PAL, self._NEAR) == self._NEAR
+
+    @pytest.mark.parametrize("slopes", [
+        [], [0.0, 0.0], [2.5, -1.8, 3.4, 5.0], [0.0, 0.0, 0.0, -1.0, -1.0],
+    ])
+    def test_not_told_by_few_pairs_or_when_they_disagree(self, slopes):
+        assert choose_by_slopes(slopes, self._PAL, self._NEAR) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("true", [_PAL, _NEAR])
+    async def test_measures_around_each_window(self, monkeypatch, true):
+        class Files:
+            def __init__(self, ref, dub, ratio):
+                self.ratio = ratio
+
+        def near(files, center, delay_sec):
+            # The dub, brought back with files.ratio, 2 s late.
+            delay = center - (center - 2.0) / true * files.ratio
+            assert abs(delay - delay_sec) < 0.2
+            return delay, 50.0
+
+        monkeypatch.setattr(speed, "_Files", Files)
+        monkeypatch.setattr(speed, "_delay_near", near)
+        windows = [
+            {"StartSec": t, "EndSec": t + 60, "Score": 50.0,
+             "Delay": (t + 30 - (t + 28) / true) * 1000}
+            for t in (300.0, 600.0)
+        ]
+        assert await settle_ratio("ref", "dub", windows, self._PAL, self._NEAR) == true
 
 
 class TestMarkReliable:
